@@ -199,6 +199,10 @@ public class DocsExtractorService
                 // 去掉末尾的 's'（示例类通常以 s 结尾），与 API 文件名一致
                 var componentKey = sampleClassName.EndsWith('s') && sampleClassName.Length > 2 ? sampleClassName[..^1] : sampleClassName;
                 var mdPath = Path.Combine(outputDir, "Samples", $"{componentKey}.md");
+                // docs.json 条目可含分隔符（如 Charts\Bar），componentKey 会带出嵌套相对路径；
+                // 上游此处从未创建子目录，旧版被 Invoke 的整体 catch 静默吞掉——槽流水线会如实记 failed，故写前必须建目录
+                var mdDir = Path.GetDirectoryName(mdPath);
+                if (!string.IsNullOrEmpty(mdDir)) Directory.CreateDirectory(mdDir);
                 using var writer = new StreamWriter(mdPath);
                 writer.WriteLine($"# {folderKey} 示例 (Samples)");
                 writer.WriteLine();
