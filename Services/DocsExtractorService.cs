@@ -12,6 +12,10 @@ namespace BootstrapBlazor.McpServer.Services;
 
 public class DocsExtractorService
 {
+    // 经 assembly 所在上下文按全名解析的两个框架类型（MLC 下 Type 实例不与进程内 typeof 互通）
+    private const string IComponentFullName = "Microsoft.AspNetCore.Components.IComponent";
+    private const string ParameterAttributeFullName = "Microsoft.AspNetCore.Components.ParameterAttribute";
+
     private readonly ILogger<DocsExtractorService> _logger;
     private Dictionary<string, string> _localizerDict = new();
 
@@ -101,19 +105,33 @@ public class DocsExtractorService
         // Use Reflection to get components
         try
         {
-            // Use the already loaded assembly instead of trying to load it from a physical file
-            // to prevent AssemblyLoadContext mismatched versions.
-            var assembly = AppDomain.CurrentDomain.GetAssemblies()
-                                    .FirstOrDefault(a => a.GetName().Name == "BootstrapBlazor")
-                           ?? Assembly.LoadFrom(dllPath);
+            // 反射源 MLC 优先：按目标目录经 MetadataLoadContext 加载 BootstrapBlazor.dll，
+            // 令查询口径跟随被提取版本而非主程序包版本（多版本钉住坑①根治）；
+            // 目标 DLL 缺失时回退现状（进程内已加载程序集 → LoadFrom），旧场景零回归
+            var targetDir = Path.GetDirectoryName(dllPath);
+            // 三级回退均落空时抛出，由下方既有 catch 记日志后继续 Samples 段——
+            // 与旧码 LoadFrom 抛异常被 catch 的控制流一致（实际不可达：dllPath 存在性已前置校验）
+            var assembly = MlcAssemblyLoader.LoadBootstrapBlazor(targetDir)
+                           ?? AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "BootstrapBlazor")
+                           ?? (dllPath != null && File.Exists(dllPath) ? Assembly.LoadFrom(dllPath) : null)
+                           ?? throw new InvalidOperationException($"Failed to load BootstrapBlazor assembly from {targetDir}.");
 
-            var componentTypes = assembly.GetTypes()
-                .Where(t => t.IsPublic && !t.IsAbstract && typeof(IComponent).IsAssignableFrom(t));
+            var allTypes = assembly.GetTypes();
+
+            // IComponent 经 assembly 所在上下文按全名解析：MLC 下定义于框架 Microsoft.AspNetCore.Components.dll，
+            // 由组件类型的接口链反查（引用程序集已随锚点解析进同一 MLC，不能在 BootstrapBlazor.dll 自身找）；
+            // in-proc 分支反查结果即 typeof(IComponent)（运行时 Type 实例规范化唯一），保持原语义
+            var iComponent = ResolveContextType(allTypes, assembly, IComponentFullName, typeof(IComponent));
+
+            var componentTypes = allTypes
+                .Where(t => t.IsPublic && !t.IsAbstract && iComponent.IsAssignableFrom(t));
 
             foreach (var type in componentTypes)
             {
+                // MLC 不支持实例化 Attribute，统一走 CustomAttributeData 按全名比对；
+                // in-proc 下 AttributeType 即 typeof(ParameterAttribute)，行为等价
                 var parameters = type.GetProperties()
-                    .Where(p => p.GetCustomAttributes(typeof(ParameterAttribute), true).Any())
+                    .Where(p => p.GetCustomAttributesData().Any(d => d.AttributeType.FullName == ParameterAttributeFullName))
                     .ToList();
 
                 if (parameters.Any())
@@ -220,6 +238,17 @@ public class DocsExtractorService
 
         _logger.LogInformation("Done! RAG Datasets created in {OutputDir}.", outputDir);
     }
+
+    /// <summary>
+    /// 经 assembly 所在上下文按全名解析框架类型：先查 assembly 自身，再经组件类型的接口链反查
+    /// （GetInterfaces 已含基类链上实现的全部接口）。MLC 与 in-proc 两上下文统一走全名查找；
+    /// in-proc 下解析结果即 typeof(...)（运行时 Type 实例规范化唯一），保持原语义；
+    /// 均未命中时回退 runtimeFallback，与旧码「无匹配 → 零组件产出」行为一致。
+    /// </summary>
+    private static Type ResolveContextType(Type[] allTypes, Assembly assembly, string fullTypeName, Type runtimeFallback)
+        => assembly.GetType(fullTypeName, throwOnError: false)
+           ?? allTypes.SelectMany(t => t.GetInterfaces()).FirstOrDefault(i => i.FullName == fullTypeName)
+           ?? runtimeFallback;
 
     private string CleanLocalization(string content, string className)
     {
