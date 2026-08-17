@@ -23,4 +23,12 @@
     <ProjectReference Include="..\BootstrapBlazor.McpServer.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- T9 离线夹具：源码不编进测试程序集（SDK 默认通配会拾取 Fixtures/**/*.cs），整目录复制到输出供测试现场 dotnet build；
+         .csproj 受 SDK 默认 DefaultItemExcludes（**/*.*proj）排除，须显式包含才会随构建复制（brief 笔误修正） -->
+    <Compile Remove="Fixtures/**/*.cs" />
+    <None Include="Fixtures/**/*.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures/**/*.csproj" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

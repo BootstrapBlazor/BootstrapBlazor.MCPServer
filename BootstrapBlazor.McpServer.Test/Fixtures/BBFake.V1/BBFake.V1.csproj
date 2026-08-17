@@ -1,0 +1,14 @@
+<!-- T9 离线夹具：假 BootstrapBlazor 程序集 v1.0.0（仅 ComponentA）。
+     仅由测试 setup 现场 dotnet build，不入 sln、不作为任何工程的引用。
+     FrameworkReference 免 NuGet（零包改动红线），离线可编。 -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>BootstrapBlazor</AssemblyName>
+    <Version>1.0.0</Version>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+</Project>
