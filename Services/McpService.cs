@@ -35,10 +35,10 @@ public class McpService
     /// 建议传入当前项目实际引用的 BootstrapBlazor 版本（如 10.8.1）；不传时使用钉住槽（PinRef），遗产模式（未配置 PinRef）使用根目录产物。
     /// </summary>
     [McpServerTool]
-    public string GetComponentList(GetComponentListArgs args)
+    public string GetComponentList(GetComponentListArgs? args = null) // Imp-1：参数可空——AIFunctionFactory 不把可选参数标 required，旧客户端空参调用绑定为 null 而非抛 ArgumentException
     {
         var settings = _settingsManager.LoadSettings();
-        var root = ResolveDocsRoot(settings, args.Version, out var notice);
+        var root = ResolveDocsRoot(settings, args?.Version, out var notice);
         if (root == null) return notice!;
         var apiPath = Path.Combine(root, "API");
         if (!Directory.Exists(apiPath)) return WithNotice(notice, "Documentation not found.");
@@ -161,9 +161,12 @@ If writing code, ensure you use the exact parameter names listed in the API tabl
     [McpServerTool]
     public string GetAvailableVersions()
     {
+        var slots = _extraction.GetAvailableVersions();
         var legacy = string.IsNullOrWhiteSpace(_settingsManager.LoadSettings().PinRef) ? "\n(legacy mode: no PinRef configured)" : "";
-        return string.Join("\n", _extraction.GetAvailableVersions().Select(s =>
-            $"{s.SlotName} | BB {s.BootstrapBlazorVersion ?? "?"} | {s.Commit ?? "?"} | {s.Status} | {(s.IsPinned ? "[PINNED]" : "")}")) + legacy;
+        if (slots.Count == 0) return "(no versions extracted yet)" + legacy;
+        // 终审顺手项：未钉住槽不再产生尾部 " | " 悬挂分隔符
+        return string.Join("\n", slots.Select(s =>
+            $"{s.SlotName} | BB {s.BootstrapBlazorVersion ?? "?"} | {s.Commit ?? "?"} | {s.Status}{(s.IsPinned ? " | [PINNED]" : "")}")) + legacy;
     }
 
     public class PinVersionArgs
@@ -179,8 +182,8 @@ If writing code, ensure you use the exact parameter names listed in the API tabl
     [McpServerTool]
     public string PinVersion(PinVersionArgs args)
     {
-        VersionSlot.SlotName(args.Ref); // 空 ref 防御（SlotName 对空白输入抛 ArgumentException）；brief 中槽变量未使用，此处收敛为纯校验调用
-        return _extraction.PinAndExtract(_settingsManager, args.Ref); // 保存 PinRef + StartExtraction（force:false → 槽已 ready 时后台任务自行跳过）
+        // Imp-2b：校验前置到 PinAndExtract 入口（空/非法 ref 返回错误文案且不落盘），MCP 侧不再以 SlotName 抛异常
+        return _extraction.PinAndExtract(_settingsManager, args.Ref);
     }
 
     public class ExtractVersionArgs
@@ -238,13 +241,14 @@ If writing code, ensure you use the exact parameter names listed in the API tabl
         return outputDir;
     }
 
-    /// <summary>列出 OutputDir 下的候选槽目录名（排除 .staging-* 等点前缀临时目录）；无候选时返回 "(none)"。</summary>
+    /// <summary>列出 OutputDir 下的候选槽目录名（Imp-3：目录内含 manifest.json 才算槽，与 GetAvailableVersions 口径统一；
+    /// 迁移期遗产根产物 API/Samples 不再列为可用槽误导 LLM；仍排除 .staging-* 等点前缀临时目录）；无候选时返回 "(none)"。</summary>
     private static string ListSlots(string outputDir)
     {
         if (!Directory.Exists(outputDir)) return "(none)";
         var names = Directory.GetDirectories(outputDir)
             .Select(Path.GetFileName)
-            .Where(n => !string.IsNullOrEmpty(n) && !n.StartsWith('.'))
+            .Where(n => !string.IsNullOrEmpty(n) && !n.StartsWith('.') && File.Exists(VersionSlot.ManifestPath(outputDir, n!)))
             .ToList();
         return names.Count > 0 ? string.Join(", ", names) : "(none)";
     }

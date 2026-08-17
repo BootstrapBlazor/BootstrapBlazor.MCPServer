@@ -12,6 +12,8 @@ public class McpServiceVersionTests
         var d = Path.Combine(outputDir, slot);
         Directory.CreateDirectory(Path.Combine(d, "API"));
         File.WriteAllText(Path.Combine(d, "API", "Table.md"), "# Table");
+        // Imp-3：ListSlots 改为「目录内含 manifest.json 才算槽」——notice 清单测试须以真实槽口径造夹具
+        VersionSlot.SaveManifest(outputDir, slot, new(slot, "abc1234", null, DateTimeOffset.UtcNow, "ready"));
         return d;
     }
 
@@ -78,5 +80,21 @@ public class McpServiceVersionTests
         Assert.NotNull(notice);
         Assert.Contains("Invalid", notice, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("v10.8.1", notice); // notice 附可用槽清单
+    }
+
+    [Fact] // Imp-3：notice 清单与 GetAvailableVersions 口径统一——迁移期遗产根产物（无 manifest 的 API/Samples）不得列为可用槽误导 LLM
+    public void NoticeListing_ExcludesLegacyDirs_WithoutManifest()
+    {
+        var o = Path.Combine(Path.GetTempPath(), "mcp6-" + Guid.NewGuid().ToString("N"));
+        MakeSlot(o, "v10.8.1");
+        Directory.CreateDirectory(Path.Combine(o, "API"));     // 遗产根产物（旧版 OutputDir 根目录结构）
+        Directory.CreateDirectory(Path.Combine(o, "Samples"));
+
+        var root = McpService.ResolveDocsRoot(Settings("v10.8.1", o), "7.0.0", out var notice);
+
+        Assert.Null(root);
+        Assert.Contains("v10.8.1", notice);
+        Assert.DoesNotContain("API", notice);
+        Assert.DoesNotContain("Samples", notice);
     }
 }

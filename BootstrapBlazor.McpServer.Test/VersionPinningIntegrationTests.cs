@@ -32,6 +32,10 @@ public class VersionPinningIntegrationTests
         var v2Slot = Path.Combine(output, "v2.0.0");
         extractor.Extract(v1, v1Slot);
         extractor.Extract(v2, v2Slot);
+        // Imp-3 口径对齐：生产槽必含 manifest.json（流水线 RunPipeline 落盘）；本夹具直调 Extract 绕过流水线，
+        // 补齐以还原槽不变量（ListSlots/GetAvailableVersions 只认含 manifest 的目录）
+        VersionSlot.SaveManifest(output, "v1.0.0", new("v1.0.0", "fxv1c0m", "1.0.0", DateTimeOffset.UtcNow, "ready"));
+        VersionSlot.SaveManifest(output, "v2.0.0", new("v2.0.0", "fxv2c0m", "2.0.0", DateTimeOffset.UtcNow, "ready"));
         return (output, v1Slot, v2Slot);
     }
 
