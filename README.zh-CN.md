@@ -167,6 +167,61 @@ docker run -d \
 
 ---
 
+## 📌 多版本钉住（Version Pinning）
+
+将文档口径钉在你项目实际引用的 BootstrapBlazor 版本上。提取产物按 ref 组织为**版本槽**（`OutputDir/{槽名}/`，如 `v10.8.1/`、`main/`，每个槽附 `manifest.json`），多版本并存、可随时对照查询。
+
+### 通过 `PinRef` 开启
+
+在 `data/config.json` 中设置 `GitSync.PinRef`（也可在管理页 **Config** 页运行时修改）：
+
+```json
+{
+  "GitSync": {
+    "RepositoryUrl": "https://gitee.com/LongbowEnterprise/BootstrapBlazor.git",
+    "CronSchedule": "0 3 * * *",
+    "LocalPath": "/app/data/BootstrapBlazorRepo",
+    "OutputDir": "/app/data/OutputRAG",
+    "PinRef": "v10.8.1"
+  }
+}
+```
+
+`PinRef` 可填 tag（`v10.8.1`）或分支（`main`）。非空时：每夜同步与 **ForceSync** 均提取进钉住槽（不再拉默认分支到输出根目录），且钉住槽成为所有查询的**缺省**文档源。切换钉住不会移动或删除任何其他槽。
+
+### 新增 MCP 工具
+
+| 工具名 | 描述 |
+|--------|------|
+| `GetAvailableVersions` | 列出已提取的版本槽（槽名 / BB 版本 / commit / 状态 / 是否钉住） |
+| `PinVersion` | 【状态变更操作】写入 `PinRef` 并触发后台提取，立即返回 |
+| `ExtractVersion` | 【状态变更操作】为任意 ref 建独立槽，**不改动** `PinRef` |
+
+`PinVersion` / `ExtractVersion` 均为 fire-and-forget：立即返回「Extraction started … Poll GetAvailableVersions for progress」，轮询 `GetAvailableVersions` 至槽状态为 `ready` 即可。提取由单锁互斥串行——已有提取进行中时新请求返回「Extraction already in progress」。
+
+### 新增 REST 端点
+
+| 方法 | 接口地址 | 鉴权 | 说明 |
+|------|----------|------|------|
+| `GET` | `/api/versions` | 公开 | 与 `GetAvailableVersions` 同数据 |
+| `POST` | `/api/versions/pin?ref={ref}` | 需登录 | 与 `PinVersion` 相同 |
+| `POST` | `/api/versions/extract?ref={ref}&force={bool}` | 需登录 | 与 `ExtractVersion` 相同；`ref` 可省略表示重提取钉住版 |
+
+### 既有工具的可选 `version` 参数
+
+四个既有工具（`GetComponentList`、`SearchComponentKeyword`、`GetComponentDocs`、`AskComponentExpert`）均接受可选 `version` 参数：
+
+- **不传** → 钉住槽（钉住槽尚未提取完成时回退输出根目录产物）。
+- **传** → 解析到对应槽。版本串会做归一化——大小写不敏感、`v` 前缀可选、四段版本号截断为三段——`10.8.1`、`10.8.1.0`、`v10.8.1` 等价命中同一槽。版本未命中时返回附可用槽清单的提示文案（并建议用 `ExtractVersion` 先提取），不抛错。
+
+> **给 MCP 客户端的建议：** 请传入当前项目实际引用的 BootstrapBlazor 版本（从 `.csproj` 的 `PackageReference` 探测，或读 `bin` 产物中 `BootstrapBlazor.dll` 的文件版本），使回答与你的代码版本对齐；钉住缺省仅作为版本未知时的兜底。
+
+### 遗产模式（零迁移）
+
+`PinRef` 留空/缺失时，服务行为与旧版完全一致：默认分支 clone-or-pull、提取到输出根目录、每夜 cron 不变。遗产模式下 `version` 参数被忽略，查询回复附带「(legacy mode: no PinRef configured)」注记。既有部署零配置改动即可平滑升级。
+
+---
+
 ## 🖥️ 管理后台
 
 访问 `http://localhost:5251` 进入 Blazor 管理界面，使用 `appsettings.json` 中配置的账号密码登录。
