@@ -115,9 +115,11 @@ app.MapGet("/api/versions", (ExtractionService ext) => Results.Ok(ext.GetAvailab
 
 // N2（审核实测）：C# 关键字 ref 不能作参数名，而 minimal API 不做 ref_→ref 的下划线匹配 →
 // 必须 [FromQuery(Name = "ref")]；bool force 必须带默认值，否则省略即 400
-app.MapPost("/api/versions/pin", ([FromQuery(Name = "ref")] string ref_, ExtractionService ext, AppSettingsManager cfg) =>
+// Imp-2a：ref 缺失/空白 → 400（与 extract 端点对称），不再让 SlotName 抛 ArgumentException 变 500
+app.MapPost("/api/versions/pin", ([FromQuery(Name = "ref")] string? ref_, ExtractionService ext, AppSettingsManager cfg) =>
 {
-    return Results.Ok(ext.PinAndExtract(cfg, ref_)); // 保存 PinRef + StartExtraction 立即返回（与 McpService.PinVersion 共享同一实现）
+    if (string.IsNullOrWhiteSpace(ref_)) return Results.BadRequest("ref is required.");
+    return Results.Ok(ext.PinAndExtract(cfg, ref_)); // 保存 PinRef + StartExtraction 立即返回（与 McpService.PinVersion 共享同一实现；非法 ref 由 PinAndExtract 前置校验拦下）
 }).RequireAuthorization();
 
 app.MapPost("/api/versions/extract", ([FromQuery(Name = "ref")] string? ref_, ExtractionService ext, AppSettingsManager cfg, bool force = false) => // brief 笔误修正：可选参数 force 须置于必选参数之后（CS1737），仅重排顺序、绑定语义不变

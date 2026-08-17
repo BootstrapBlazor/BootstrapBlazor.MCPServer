@@ -129,6 +129,9 @@ public sealed class ExtractionService
     /// <summary>【fire-and-forget】后台启动提取，立即返回提示串。对外 MCP/REST 一律经此进入，绝不 await RunAsync 挂住调用方。</summary>
     public string StartExtraction(string slot, bool force, string extraNote = "")
     {
+        // Imp-2d（spec §6.2）：占用时新请求同步返回「提取已在进行中」，不再谎报 started（三渠道此前都拿启动文案）
+        if (_lock.CurrentCount == 0)
+            return $"Extraction already in progress for slot '{slot}'. Poll GetAvailableVersions for progress.";
         // T4 修复R2：fire-and-forget 不得吞故障——Clone/Fetch 网络失败、extract 抛出、目录替换/manifest IO 失败等
         // 若不捕获将成为 unobserved task exception（零日志零痕迹，首次 Clone 失败时槽连 manifest 都没有，列表不可见；
         // 夜间 cron 全经此进入）。捕获后记日志并尽力补写 failed manifest（写 manifest 再套 catch 防二次抛）
@@ -136,7 +139,11 @@ public sealed class ExtractionService
         {
             try
             {
-                await RunAsync(slot, force);
+                var result = await RunAsync(slot, force);
+                // Imp-2c：not-found/invalid 等非 Started 拒绝结果此前被直接丢弃（零日志零 manifest）——调用方只拿到
+                // 「Extraction started」而轮询永远等不到解释；这里记 Warning 作为唯一痕迹出口
+                if (!result.Started)
+                    _logger.LogWarning("Extraction not started for slot '{Slot}': {Message}", slot, result.Message);
             }
             catch (Exception ex)
             {
@@ -165,10 +172,13 @@ public sealed class ExtractionService
         }
     }
 
-    /// <summary>钉住并提取：保存 PinRef=槽名后启动提取（T6/T7 共享）。</summary>
+    /// <summary>钉住并提取：先校验 ref（Imp-2b：空/路径形非法 → 返回错误文案，不写 PinRef、不落盘、不分发后台任务），
+    /// 合法则保存 PinRef=槽名后启动提取（T6/T7 共享）。此前路径形 ref 先把垃圾 PinRef 写进 config 才被 RunAsync 拒绝，垃圾状态永久驻留。</summary>
     public string PinAndExtract(AppSettingsManager cfg, string refOrVersion)
     {
-        var slot = VersionSlot.SlotName(refOrVersion);
+        var slot = VersionSlot.Normalize(refOrVersion);
+        if (slot == null || IsUnsafeSlotName(slot))
+            return $"Invalid ref '{refOrVersion}'. PinRef not saved.";
         var st = _settings();
         st.PinRef = slot;
         cfg.SaveSettings(st);

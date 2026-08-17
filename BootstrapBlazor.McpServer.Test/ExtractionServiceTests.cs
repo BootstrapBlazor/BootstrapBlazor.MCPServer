@@ -3,6 +3,7 @@
 // 标注「真实 git」的用例例外：本地源仓库路径 clone/fetch，同样离线。
 using BootstrapBlazor.McpServer.Services;
 using LibGit2Sharp;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 [Collection("AppSettingsFile")] // 与 VersionsApiTests 共享 data/config.json 落盘路径，串行避免并行写互踩
@@ -154,6 +155,75 @@ public class ExtractionServiceTests
         var msg = svc.PinAndExtract(cfg, "10.8.1");
         Assert.Contains("Extraction started", msg, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("v10.8.1", cfg.LoadSettings().PinRef);
+    }
+
+    [Theory] // Imp-2b：空/路径形 ref → 错误文案且不落盘（此前垃圾 PinRef 先写进 config 才被拒，假 200 后垃圾状态永久驻留）
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("../evil")]
+    [InlineData("c:evil")]
+    public void PinAndExtract_InvalidRef_ReturnsError_DoesNotPersist(string badRef)
+    {
+        var s = new AppSettingsModel(); var (svc, git, _) = Make(s);
+        var cfg = new AppSettingsManager();
+        cfg.SaveSettings(s); // 预置已知 PinRef（空），断言不被垃圾值覆盖
+
+        var msg = svc.PinAndExtract(cfg, badRef);
+
+        Assert.Contains("Invalid", msg, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("", cfg.LoadSettings().PinRef); // PinRef 未落盘
+        Assert.Equal(0, git.Calls.Count);             // 未分发任何 git 操作
+        if (Directory.Exists(s.OutputDir))
+            Assert.Empty(Directory.GetDirectories(s.OutputDir)); // 未写任何槽 manifest/目录
+    }
+
+    [Fact] // Imp-2c：非 Started 拒绝结果（此处为非法槽名）须记 LogWarning——此前结果直接丢弃，零日志零 manifest
+    public async Task StartExtraction_RejectedResult_LogsWarning()
+    {
+        var logger = new CapturingLogger();
+        var s = new AppSettingsModel { OutputDir = Path.Combine(Path.GetTempPath(), "ext-t-" + Guid.NewGuid().ToString("N")) };
+        var svc = new ExtractionService(new FakeGit(), new FakeRunner(), (b, o) => { }, () => s, logger);
+
+        var msg = svc.StartExtraction("../evil", force: true);
+        Assert.Contains("Extraction started", msg, StringComparison.OrdinalIgnoreCase); // 同步仍返回启动文案（fire-and-forget 契约）
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (logger.Warnings.Count == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(50);
+        Assert.Contains(logger.Warnings, w => w.Contains("not started", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(logger.Warnings, w => w.Contains("../evil")); // 痕迹须指向被拒槽名
+    }
+
+    [Fact] // Imp-2d（spec §6.2）：占用时新请求同步返回「已在进行中」文案，不再谎报 Extraction started
+    public async Task StartExtraction_WhileBusy_ReturnsBusyMessageImmediately()
+    {
+        var s = new AppSettingsModel(); var (svc, git, runner) = Make(s);
+        runner.Delay = TimeSpan.FromSeconds(2); git.HeadCommitResult = "x";
+        svc.StartExtraction("main", force: true);
+
+        // 等第一个任务确定持有互斥（runner.Run 进入即已在锁内），消除调度竞态
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (runner.Calls.Count == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(20);
+
+        var second = svc.StartExtraction("v10.8.1", force: true);
+        Assert.Contains("already in progress", second, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Extraction started", second, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>捕获 Warning 级日志文本（Imp-2c 行为断言用）。</summary>
+    private sealed class CapturingLogger : ILogger<ExtractionService>
+    {
+        public List<string> Warnings { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning) Warnings.Add(formatter(state, exception));
+        }
     }
 
     [Fact] // GitSyncInvocable 分派：PinRef 非空 → 走槽流水线，不进遗产 clone-or-pull 分支
