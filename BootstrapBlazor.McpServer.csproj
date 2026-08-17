@@ -8,6 +8,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- 测试项目目录嵌套在本项目目录内，须从默认 Compile glob 中排除 -->
+    <Compile Remove="BootstrapBlazor.McpServer.Test/**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="BootstrapBlazor" Version="10.3.2" />
     <PackageReference Include="Coravel" Version="6.0.2" />
     <PackageReference Include="LibGit2Sharp" Version="0.31.0" />
