@@ -5,6 +5,8 @@
 @attribute [Authorize]
 @inject GitSyncInvocable GitSync
 @inject AppSettingsManager SettingsManager
+@inject ExtractionService Ext
+@inject SwalService Swal
 @inject IJSRuntime JSRuntime
 @inject IStringLocalizer<Index> Localizer
 
@@ -49,22 +51,151 @@
     </div>
 </div>
 
+<div class="row g-3 mt-3">
+    <div class="col-12">
+        <Card>
+            <HeaderTemplate>
+                <div class="fw-bold"><i class="fa-solid fa-boxes-stacked"></i> @Localizer["VersionSlots"]</div>
+            </HeaderTemplate>
+            <BodyTemplate>
+                <p>@Localizer["VersionSlotsDesc"]</p>
+                <Button Color="Color.Secondary" Icon="fa-solid fa-rotate" Text="@Localizer["RefreshSlots"]" OnClick="OnRefreshSlots" />
+
+                @if (_slots.Count == 0)
+                {
+                    <p class="text-muted mt-3 mb-0">@Localizer["NoSlots"]</p>
+                }
+
+                <div class="row g-3 mt-1">
+                    @foreach (var slot in _slots)
+                    {
+                        <div class="col-12 col-md-6 col-xl-4">
+                            <div class="card">
+                                <div class="card-body">
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <span class="fw-bold">@slot.SlotName</span>
+                                        <span class="badge @GetStatusBadgeClass(slot.Status)">@slot.Status</span>
+                                    </div>
+                                    @if (slot.IsPinned)
+                                    {
+                                        <span class="badge bg-primary mb-2"><i class="fa-solid fa-thumbtack me-1"></i>@Localizer["SlotPinned"]</span>
+                                    }
+                                    <div class="text-muted fs-6">
+                                        <div><b>@Localizer["SlotCommit"]:</b> @(slot.Commit ?? "-")</div>
+                                        <div><b>@Localizer["SlotBBVersion"]:</b> @(slot.BootstrapBlazorVersion ?? "-")</div>
+                                        <div><b>@Localizer["SlotExtractedAt"]:</b> @slot.ExtractedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</div>
+                                    </div>
+                                    <div class="mt-3 d-flex gap-2">
+                                        <Button Color="Color.Primary" Icon="fa-solid fa-sync" Text="@Localizer["ReExtract"]" Size="Size.Small" OnClick="() => OnReExtract(slot.SlotName)" />
+                                        <Button Color="Color.Danger" Icon="fa-solid fa-trash-can" Text="@Localizer["DeleteSlot"]" Size="Size.Small" IsDisabled="slot.IsPinned" OnClick="() => OnDeleteSlot(slot.SlotName)" />
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                </div>
+
+                <Divider Text="@Localizer["ExtractNewVersion"]" />
+                <div class="row g-2 align-items-center">
+                    <div class="col-12 col-sm-6 col-md-4">
+                        <BootstrapInput @bind-Value="_newRef" PlaceHolder="@Localizer["NewRefPlaceHolder"]" />
+                    </div>
+                    <div class="col-12 col-sm-auto">
+                        <Button Color="Color.Success" Icon="fa-solid fa-download" Text="@Localizer["ExtractNewVersion"]" OnClick="OnExtractNew" />
+                    </div>
+                </div>
+
+                @if (!string.IsNullOrEmpty(_slotResult))
+                {
+                    <div class="alert alert-success mt-3" role="alert">
+                        <i class="fa-solid fa-check-circle me-2"></i> @_slotResult
+                    </div>
+                }
+            </BodyTemplate>
+        </Card>
+    </div>
+</div>
+
 @code {
     private string _syncResult = "";
+    private string _slotResult = "";
+    private string _newRef = "";
+    private List<SlotSummary> _slots = [];
     private AppSettingsModel _settings = new();
 
     protected override void OnInitialized()
     {
         _settings = SettingsManager.LoadSettings();
+        _slots = Ext.GetAvailableVersions();
     }
 
     private async Task OnSyncClick()
     {
-        _syncResult = "Syncing in background... Check the Docker logs for detailed extraction progress.";
-        await InvokeAsync(StateHasChanged);
-        
-        await GitSync.Invoke();
-        
-        _syncResult = "Sync Finished! RAG datasets have been updated.";
+        // 按模式分派（遗产模式零回归）：PinRef 空 → 原路径原语义（T4 后 Invoke 内部空→遗产分支）；
+        // 非空 → 进程内直调 ExtractionService（B1 红线：UI 一律进程内直调，禁止出站 HttpClient 打自身 REST）
+        var pin = SettingsManager.LoadSettings().PinRef;
+        if (string.IsNullOrWhiteSpace(pin))
+        {
+            _syncResult = "Syncing in background... Check the Docker logs for detailed extraction progress.";
+            await InvokeAsync(StateHasChanged);
+
+            await GitSync.Invoke();
+
+            _syncResult = "Sync Finished! RAG datasets have been updated.";
+        }
+        else
+        {
+            _syncResult = Ext.StartExtraction(VersionSlot.SlotName(pin), force: true);
+        }
     }
+
+    private void OnRefreshSlots()
+    {
+        _slots = Ext.GetAvailableVersions();
+    }
+
+    private void OnReExtract(string slotName)
+    {
+        _slotResult = Ext.StartExtraction(slotName, force: true);
+        OnRefreshSlots();
+    }
+
+    private async Task OnDeleteSlot(string slotName)
+    {
+        var confirmed = await Swal.ShowModal(new SwalOption
+        {
+            Title = Localizer["ConfirmDelete"],
+            BodyTemplate = builder => builder.AddContent(0, string.Format(Localizer["ConfirmDeleteDesc"], slotName)),
+            Category = SwalCategory.Question
+        });
+        if (!confirmed) return;
+        _slotResult = Ext.DeleteSlot(slotName);
+        OnRefreshSlots();
+    }
+
+    private void OnExtractNew()
+    {
+        if (string.IsNullOrWhiteSpace(_newRef))
+        {
+            _slotResult = Localizer["NewRefRequired"];
+            return;
+        }
+        var slot = VersionSlot.SlotName(_newRef);
+        // 槽名守卫前置到 UI：StartExtraction 为 fire-and-forget，RunAsync 内的拒绝结果不回传调用方
+        if (ExtractionService.IsUnsafeSlotName(slot))
+        {
+            _slotResult = string.Format(Localizer["InvalidSlotName"], slot);
+            return;
+        }
+        _slotResult = Ext.StartExtraction(slot, force: true);
+        OnRefreshSlots();
+    }
+
+    private static string GetStatusBadgeClass(string status) => status switch
+    {
+        SlotStatus.Ready => "bg-success",
+        SlotStatus.Extracting => "bg-warning text-dark",
+        SlotStatus.Failed => "bg-danger",
+        _ => "bg-secondary"
+    };
 }

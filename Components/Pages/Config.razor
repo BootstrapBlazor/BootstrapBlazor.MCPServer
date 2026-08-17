@@ -28,7 +28,10 @@
                 <div class="col-12 col-sm-6">
                     <BootstrapInput @bind-Value="Model.OutputDir" />
                 </div>
-                
+                <div class="col-12 col-sm-6">
+                    <BootstrapInput @bind-Value="Model.PinRef" PlaceHolder="v10.8.1 / main（留空 = 跟随最新）" />
+                </div>
+
                 <Divider Text="@Localizer["AIContextSettings"]" />
                 
                 <div class="col-12 col-sm-6">
