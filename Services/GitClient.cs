@@ -24,6 +24,9 @@ public interface IGitClient
 
     /// <summary>HEAD 指向 commit 的短 SHA（7 位）。</summary>
     string HeadCommit(string workDir);
+
+    /// <summary>分支或 tag 指向 commit 的短 SHA（7 位）；两者皆不存在返回 null。跳过判定用（T4 注记①）。</summary>
+    string? TipOf(string workDir, string refName);
 }
 
 public sealed class GitClient : IGitClient
@@ -61,5 +64,15 @@ public sealed class GitClient : IGitClient
     {
         using var repo = new Repository(workDir);
         return repo.Head.Tip.Sha[..7];
+    }
+
+    public string? TipOf(string workDir, string refName)
+    {
+        using var repo = new Repository(workDir);
+        // brief 注记①笔误修正：取 7 位短 SHA 与 HeadCommit/manifest.Commit 同格式，可直接比对。
+        // Tag : ReferenceWrapper<GitObject> 并非 GitObject 子类，附注 tag 经 PeeledTarget 剥到 commit
+        var tag = repo.Tags[refName];
+        var sha = repo.Branches[refName]?.Tip.Sha ?? tag?.PeeledTarget.Sha ?? tag?.Target.Sha;
+        return sha?[..7];
     }
 }
