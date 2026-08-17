@@ -23,10 +23,14 @@ public class AppSettingsManager
 
     public AppSettingsModel LoadSettings()
     {
-        var model = new AppSettingsModel();
-        if (!File.Exists(_settingFilePath)) return model;
+        if (!File.Exists(_settingFilePath)) return new AppSettingsModel();
 
-        var json = File.ReadAllText(_settingFilePath);
+        return ParseJson(File.ReadAllText(_settingFilePath));
+    }
+
+    internal static AppSettingsModel ParseJson(string json)
+    {
+        var model = new AppSettingsModel();
         var root = JsonNode.Parse(json);
         if (root == null) return model;
 
@@ -35,6 +39,7 @@ public class AppSettingsManager
         if (gitSync?["CronSchedule"] is { } cron) model.CronSchedule = cron.ToString();
         if (gitSync?["LocalPath"] is { } localPath) model.LocalPath = localPath.ToString();
         if (gitSync?["OutputDir"] is { } outputDir) model.OutputDir = outputDir.ToString();
+        if (gitSync?["PinRef"] is { } pin) model.PinRef = pin.ToString();
 
         var ai = root["AI"];
         if (ai?["BaseUrl"] is { } baseUrl) model.AiBaseUrl = baseUrl.ToString();
@@ -67,6 +72,7 @@ public class AppSettingsManager
         root["GitSync"]!["CronSchedule"] = model.CronSchedule;
         root["GitSync"]!["LocalPath"] = model.LocalPath;
         root["GitSync"]!["OutputDir"] = model.OutputDir;
+        root["GitSync"]!["PinRef"] = model.PinRef;
 
         if (root["AI"] == null) root["AI"] = new JsonObject();
         root["AI"]!["BaseUrl"] = model.AiBaseUrl;
@@ -89,6 +95,7 @@ public class AppSettingsModel
     public string CronSchedule { get; set; } = "0 3 * * *";
     public string LocalPath { get; set; } = "/app/data/BootstrapBlazorRepo";
     public string OutputDir { get; set; } = "/app/data/OutputRAG";
+    public string PinRef { get; set; } = "";
     public string AiBaseUrl { get; set; } = "https://api.openai.com/v1";
     public string AiApiKey { get; set; } = "YOUR_API_KEY_HERE";
     public string AiModel { get; set; } = "gpt-4o";

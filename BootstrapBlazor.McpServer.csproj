@@ -13,6 +13,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 供测试项目访问 internal 成员（如 AppSettingsManager.ParseJson） -->
+    <InternalsVisibleTo Include="BootstrapBlazor.McpServer.Test" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="BootstrapBlazor" Version="10.3.2" />
     <PackageReference Include="Coravel" Version="6.0.2" />
     <PackageReference Include="LibGit2Sharp" Version="0.31.0" />
