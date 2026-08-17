@@ -7,6 +7,13 @@ using System.Runtime.InteropServices;
 
 namespace BootstrapBlazor.McpServer.Services;
 
+/// <summary>已加载目标与其所属 MLC 上下文。用完必须 Dispose：MLC 的文件映射若滞留，
+/// 会锁住目标 DLL 使下一次提取的 build 复制步骤 MSB3027 失败（v10.0.0 生产事故根因）。</summary>
+public sealed record LoadedTarget(Assembly Assembly, MetadataLoadContext Context) : IDisposable
+{
+    public void Dispose() => Context.Dispose();
+}
+
 /// <summary>
 /// MetadataLoadContext 加载器：以元数据专用 ALC 从目标目录加载 BootstrapBlazor.dll，
 /// 与主程序进程内加载的 BootstrapBlazor 包版本完全隔离（多版本钉住改造坑①的根治）。
@@ -14,7 +21,7 @@ namespace BootstrapBlazor.McpServer.Services;
 public static class MlcAssemblyLoader
 {
     /// <summary>加载目录下的 BootstrapBlazor.dll（三部分 resolver：目标目录 + AspNetCore.App 共享框架 + NETCore 运行时目录）。</summary>
-    public static Assembly? LoadBootstrapBlazor(string? dllDirectory)
+    public static LoadedTarget? LoadBootstrapBlazor(string? dllDirectory)
     {
         var dll = dllDirectory is null ? null : Path.Combine(dllDirectory, "BootstrapBlazor.dll");
         if (dll is null || !File.Exists(dll)) return null;
@@ -44,6 +51,6 @@ public static class MlcAssemblyLoader
         AddDir(coreDir);
 
         var mlc = new MetadataLoadContext(new PathAssemblyResolver(paths.Values.Distinct()));
-        return mlc.LoadFromAssemblyPath(dll);
+        return new LoadedTarget(mlc.LoadFromAssemblyPath(dll), mlc);
     }
 }

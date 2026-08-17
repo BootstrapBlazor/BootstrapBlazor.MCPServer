@@ -109,9 +109,13 @@ public class DocsExtractorService
             // 令查询口径跟随被提取版本而非主程序包版本（多版本钉住坑①根治）；
             // 目标 DLL 缺失时回退现状（进程内已加载程序集 → LoadFrom），旧场景零回归
             var targetDir = Path.GetDirectoryName(dllPath);
+            // 热修 #2：MLC 上下文必须随提取段结束释放（using 范围 = 本 try 块）——不 Dispose 的文件映射
+            // 会锁住目标 DLL，下一次提取的 build 复制被 MSB3027 锁死；所有 Type 访问均在下方 API 段内完成，
+            // Dispose 前无逃逸引用（Samples 段只读文件，不触反射类型）
+            using var mlcScope = MlcAssemblyLoader.LoadBootstrapBlazor(targetDir);
             // 三级回退均落空时抛出，由下方既有 catch 记日志后继续 Samples 段——
             // 与旧码 LoadFrom 抛异常被 catch 的控制流一致（实际不可达：dllPath 存在性已前置校验）
-            var assembly = MlcAssemblyLoader.LoadBootstrapBlazor(targetDir)
+            var assembly = mlcScope?.Assembly
                            ?? AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "BootstrapBlazor")
                            ?? (dllPath != null && File.Exists(dllPath) ? Assembly.LoadFrom(dllPath) : null)
                            ?? throw new InvalidOperationException($"Failed to load BootstrapBlazor assembly from {targetDir}.");
