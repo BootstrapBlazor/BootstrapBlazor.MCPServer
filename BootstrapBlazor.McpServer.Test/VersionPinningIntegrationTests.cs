@@ -5,6 +5,7 @@
 // DocsExtractorService.Extract（T5 MLC 化，正是本测试要压的链路）→ McpService.ResolveDocsRoot（internal，InternalsVisibleTo）。
 // 第二测用 AppSettingsModel 直构、不经 {BaseDirectory}/data/config.json → 无需 [Collection("AppSettingsFile")]。
 using System.Diagnostics;
+using System.Reflection;
 using BootstrapBlazor.McpServer.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -15,6 +16,13 @@ public class VersionPinningIntegrationTests
 
     private static (string Output, string V1Slot, string V2Slot) PrepareSlots()
     {
+        // 哨兵确定性武装（T9 修复R1）：生产恒真前提是宿主 BB 已在进程内（Program.cs AddBootstrapBlazor()），
+        // 而本测试链路（Extract 只触框架类型、Program.Main 不执行）从不加载宿主 BB——若 T5 被回退为旧
+        // in-proc 代码（GetAssemblies.FirstOrDefault ?? LoadFrom(夹具 DLL)），隔离跑本类会假阴性。
+        // 此处显式 LoadFrom 测试宿主 bin 的宿主包副本，注入该前提：绿路径零影响（MLC 分支不查进程内），
+        // 且绿测即活体证明 MLC 压过进程内宿主副本；T5 回退时哨兵必红（宿主 Table/Divider 串入产物）。
+        Assembly.LoadFrom(Path.Combine(AppContext.BaseDirectory, "BootstrapBlazor.dll"));
+
         var v1 = LayOutBbRepo(BuildFixture("BBFake.V1"), new[] { "ComponentA" });
         var v2 = LayOutBbRepo(BuildFixture("BBFake.V2"), new[] { "ComponentA", "ComponentB" });
         var output = Path.Combine(Path.GetTempPath(), "out-" + Guid.NewGuid().ToString("N"));
