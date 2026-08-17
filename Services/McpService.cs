@@ -90,11 +90,15 @@ public class McpService
 
         /// <summary>可选的目标版本（如 10.8.1）；不传则解析钉住槽（PinRef）。</summary>
         public string? Version { get; set; }
+
+        /// <summary>可选的分段（api / samples，大小写不敏感）：只返回该节（节标题与全量逐字一致）；不传或空白返回全量文档；其他值返回用法提示。</summary>
+        public string? Section { get; set; }
     }
 
     /// <summary>
     /// 根据组件名直接返回指定版本的原始文档信息（API 参数表 + 代码示例），不经过 AI 处理。
     /// 建议传入当前项目实际引用的 BootstrapBlazor 版本（如 10.8.1）；不传时使用钉住槽（PinRef），遗产模式（未配置 PinRef）使用根目录产物。
+    /// 可选 section 参数支持分段返回（'api' 仅 API 节 / 'samples' 仅示例节），适用于大文档避免截断。
     /// </summary>
     [McpServerTool]
     public string GetComponentDocs(GetComponentDocsArgs args)
@@ -102,10 +106,10 @@ public class McpService
         var settings = _settingsManager.LoadSettings();
         var root = ResolveDocsRoot(settings, args.Version, out var notice);
         if (root == null) return notice!;
-        var (apiContent, sampleContent, error) = LoadComponentDocs(root, args.ComponentName);
+        var (apiContent, sampleContent, error) = LoadComponentDocs(root, args.ComponentName, settings.OutputDir);
         if (error != null) return WithNotice(notice, error);
 
-        return WithNotice(notice, $"# Component: {args.ComponentName}\n\n## API\n{apiContent}\n\n## Samples\n{sampleContent}");
+        return WithNotice(notice, ComposeDocument(args.ComponentName, apiContent, sampleContent, args.Section));
     }
 
     public class AskComponentExpertArgs
@@ -127,7 +131,7 @@ public class McpService
         var settings = _settingsManager.LoadSettings();
         var root = ResolveDocsRoot(settings, args.Version, out var notice);
         if (root == null) return notice!;
-        var (apiContent, sampleContent, error) = LoadComponentDocs(root, args.ComponentName);
+        var (apiContent, sampleContent, error) = LoadComponentDocs(root, args.ComponentName, settings.OutputDir);
         if (error != null) return WithNotice(notice, error);
 
         // 如果 AI 未启用，直接返回原始文档
@@ -260,8 +264,10 @@ If writing code, ensure you use the exact parameter names listed in the API tabl
     /// <summary>
     /// 通用方法：根据组件名加载 API 文档和示例代码。
     /// 返回 (apiContent, sampleContent, error)，error 不为 null 时表示找不到组件。
+    /// outputDir 为 OutputDir 根：组件未命中且存在槽（含 manifest.json 的一级目录）时，
+    /// error 附跨槽存在性信息（EnrichNotFound）；无槽（遗产根产物）则保持原样文案。
     /// </summary>
-    private (string apiContent, string sampleContent, string? error) LoadComponentDocs(string root, string componentName)
+    private (string apiContent, string sampleContent, string? error) LoadComponentDocs(string root, string componentName, string outputDir)
     {
         var apiDir = Path.Combine(root, "API");
         var samplesDir = Path.Combine(root, "Samples");
@@ -288,7 +294,12 @@ If writing code, ensure you use the exact parameter names listed in the API tabl
 
             if (!File.Exists(apiFile) && !File.Exists(sampleFile))
             {
-                return (string.Empty, string.Empty, $"Component '{componentName}' not found in documentation.");
+                // 显式守卫（审核折入①）：无槽可扫（遗产根产物）→ 原样文案，零附加；
+                // 遗产用例 NotFound_LegacyMode 的 Assert.Equal 逐字断言依赖此分支，不得移除。
+                var error = HasAnySlot(outputDir)
+                    ? EnrichNotFound(componentName, outputDir, CurrentSlotOrRoot(root))
+                    : $"Component '{componentName}' not found in documentation.";
+                return (string.Empty, string.Empty, error);
             }
         }
 
@@ -301,4 +312,66 @@ If writing code, ensure you use the exact parameter names listed in the API tabl
         var sampleContent = File.Exists(sampleFile) ? File.ReadAllText(sampleFile) : "No sample code available.";
         return (apiContent, sampleContent, null);
     }
+
+    /// <summary>
+    /// 组装 GetComponentDocs 返回文案（纯函数，可测）。section null/空白 → 全量（与既有返回逐字一致）；
+    /// "api"/"samples"（大小写不敏感）→ 仅该节（节标题与全量逐字一致）；其他值 → 用法提示（不抛错）。
+    /// </summary>
+    internal static string ComposeDocument(string name, string api, string samples, string? section)
+    {
+        var s = section?.Trim().ToLowerInvariant();
+        return s switch
+        {
+            null or "" => $"# Component: {name}\n\n## API\n{api}\n\n## Samples\n{samples}",
+            "api" => $"# Component: {name}\n\n## API\n{api}",
+            "samples" => $"# Component: {name}\n\n## Samples\n{samples}",
+            _ => $"Invalid section '{section}'. Use 'api' or 'samples', or omit for the full document."
+        };
+    }
+
+    /// <summary>
+    /// not-found 跨槽存在性提示（纯函数，可测；调用前提：OutputDir 下至少存在一个槽）。
+    /// 遍历 outputDir 下含 manifest.json 的槽（与 ListSlots 同口径），检查 API/Samples 子目录中
+    /// 文件名 OrdinalIgnoreCase 匹配 componentName 的文档（与主路径 fuzzy 同规则）；槽名按 Ordinal 字母序列出。
+    /// </summary>
+    internal static string EnrichNotFound(string componentName, string outputDir, string currentSlotOrRoot)
+    {
+        var hits = Directory.EnumerateDirectories(outputDir)
+            .Select(Path.GetFileName)
+            .Where(n => !string.IsNullOrEmpty(n) && !n.StartsWith('.'))
+            .Where(n => File.Exists(VersionSlot.ManifestPath(outputDir, n!)))
+            .Where(n => SlotContainsComponent(Path.Combine(outputDir, n!), componentName))
+            .Select(n => n!)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToList();
+        return hits.Count > 0
+            ? $"Component '{componentName}' not found in '{currentSlotOrRoot}'. It exists in: {string.Join(", ", hits)}."
+            : $"Component '{componentName}' not found in '{currentSlotOrRoot}'. It does not exist in any extracted version.";
+    }
+
+    /// <summary>outputDir 下是否存在至少一个槽（含 manifest.json 的一级目录，与 ListSlots 同口径）；不存在目录时安全返回 false。</summary>
+    private static bool HasAnySlot(string outputDir)
+        => Directory.Exists(outputDir)
+           && Directory.EnumerateDirectories(outputDir)
+               .Select(Path.GetFileName)
+               .Any(n => !string.IsNullOrEmpty(n) && !n.StartsWith('.') && File.Exists(VersionSlot.ManifestPath(outputDir, n!)));
+
+    /// <summary>槽内是否存在指定组件的文档：扫描 API/Samples 子目录 *.md，文件名 OrdinalIgnoreCase 匹配；
+    /// 子目录缺失的槽静默跳过（Directory.EnumerateFiles 对不存在目录会抛异常）。</summary>
+    private static bool SlotContainsComponent(string slotDir, string componentName)
+    {
+        foreach (var sub in new[] { "API", "Samples" })
+        {
+            var dir = Path.Combine(slotDir, sub);
+            if (!Directory.Exists(dir)) continue;
+            if (Directory.EnumerateFiles(dir, "*.md").Any(f =>
+                    Path.GetFileNameWithoutExtension(f).Equals(componentName, StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>当前查询目标的人类可读标签：root 为槽（目录内含 manifest.json）时取槽名，否则（OutputDir 根产物）为 "root"。</summary>
+    private static string CurrentSlotOrRoot(string root)
+        => File.Exists(Path.Combine(root, "manifest.json")) ? Path.GetFileName(root) : "root";
 }

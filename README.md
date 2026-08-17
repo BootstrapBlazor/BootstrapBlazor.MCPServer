@@ -150,6 +150,7 @@ In Cursor settings, add an MCP server pointing to `http://localhost:5251/mcp`.
 | `GetComponentList` | Returns a list of all available BootstrapBlazor components |
 | `SearchComponentKeyword` | Searches for components matching a keyword |
 | `GetComponentDocs` | Returns the raw API table + code samples for a component |
+| ↳ `section` arg | Optional for `GetComponentDocs`: `api` or `samples` (case-insensitive) to return only that part; omit for the full document |
 | `AskComponentExpert` | Answers a natural-language question about a component (uses AI if enabled) |
 
 ---

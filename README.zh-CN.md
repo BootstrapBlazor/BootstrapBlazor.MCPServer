@@ -150,6 +150,7 @@ docker run -d \
 | `GetComponentList` | 获取所有可用 BootstrapBlazor 组件列表 |
 | `SearchComponentKeyword` | 按关键词搜索匹配的组件 |
 | `GetComponentDocs` | 获取指定组件的 API 参数表和代码示例原文 |
+| ↳ `section` 参数 | `GetComponentDocs` 可选：`api` 或 `samples`（大小写不敏感）只返回对应分段；不传返回全量文档 |
 | `AskComponentExpert` | 以自然语言向组件专家提问（若启用 AI 则调用 AI 回答） |
 
 ---
