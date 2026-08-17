@@ -168,9 +168,10 @@ If writing code, ensure you use the exact parameter names listed in the API tabl
         var slots = _extraction.GetAvailableVersions();
         var legacy = string.IsNullOrWhiteSpace(_settingsManager.LoadSettings().PinRef) ? "\n(legacy mode: no PinRef configured)" : "";
         if (slots.Count == 0) return "(no versions extracted yet)" + legacy;
-        // 终审顺手项：未钉住槽不再产生尾部 " | " 悬挂分隔符
+        // 终审顺手项：未钉住槽不再产生尾部 " | " 悬挂分隔符；
+        // extractedAt（本地时间，秒精度）入列——并行验收需要批次时间戳直接判据（异会话复验建议 + 首轮终审留档 Minor）
         return string.Join("\n", slots.Select(s =>
-            $"{s.SlotName} | BB {s.BootstrapBlazorVersion ?? "?"} | {s.Commit ?? "?"} | {s.Status}{(s.IsPinned ? " | [PINNED]" : "")}")) + legacy;
+            $"{s.SlotName} | BB {s.BootstrapBlazorVersion ?? "?"} | {s.Commit ?? "?"} | {s.Status} | {s.ExtractedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}{(s.IsPinned ? " | [PINNED]" : "")}")) + legacy;
     }
 
     public class PinVersionArgs
