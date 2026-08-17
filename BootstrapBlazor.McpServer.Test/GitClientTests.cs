@@ -32,15 +32,22 @@ public class GitClientTests
             Assert.Equal(7, git.HeadCommit(work).Length);
 
             // brief 弹性点附带的 Fetch 验证：源仓库追加 v10.8.2 后 Fetch 应拉到新 tag（本地路径 origin，无网络）
+            string v2Short;
             using (var repo = new Repository(src))
             {
                 File.AppendAllText(Path.Combine(src, "a.txt"), " world");
                 Commands.Stage(repo, "a.txt");
                 repo.Commit("second", new Signature("t", "t", DateTimeOffset.Now), new Signature("t", "t", DateTimeOffset.Now));
                 repo.ApplyTag("v10.8.2");
+                v2Short = repo.Tags["v10.8.2"].Target.Sha[..7];  // lightweight tag 的 Target 即 commit
             }
             git.Fetch(work);
             Assert.True(git.RefExists(work, "v10.8.2"));
+
+            // T3 二审 Important 修复：Checkout 行为级断言——克隆后 HEAD 本就指向 v10.8.1 的 commit，
+            // 仅检 v10.8.1 无法暴露 no-op 实现；此处检出 v10.8.2 并断言 HEAD 真实移动到其 commit（detached + force 路径）
+            git.Checkout(work, "v10.8.2", force: true);
+            Assert.Equal(v2Short, git.HeadCommit(work));
         }
         finally
         {
