@@ -117,8 +117,9 @@ public sealed class ExtractionService
         }
         _extract(st.LocalPath, staging);
         var final = Path.Combine(st.OutputDir, slot);
+        // 两步替换（删旧槽目录 + staging 改名）非单步原子：窗口内槽短暂缺失，由下轮重提自愈
         if (Directory.Exists(final)) Directory.Delete(final, true);
-        Directory.Move(staging, final); // staging → 槽：同卷原子替换
+        Directory.Move(staging, final);
         VersionSlot.SaveManifest(st.OutputDir, slot,
             new SlotManifest(gitRef, commit, ReadBbVersion(st.LocalPath), DateTimeOffset.UtcNow, SlotStatus.Ready));
         _logger.LogInformation("Slot {Slot} extracted at commit {Commit}.", slot, commit);
@@ -128,9 +129,40 @@ public sealed class ExtractionService
     /// <summary>【fire-and-forget】后台启动提取，立即返回提示串。对外 MCP/REST 一律经此进入，绝不 await RunAsync 挂住调用方。</summary>
     public string StartExtraction(string slot, bool force, string extraNote = "")
     {
-        _ = Task.Run(() => RunAsync(slot, force));
+        // T4 修复R2：fire-and-forget 不得吞故障——Clone/Fetch 网络失败、extract 抛出、目录替换/manifest IO 失败等
+        // 若不捕获将成为 unobserved task exception（零日志零痕迹，首次 Clone 失败时槽连 manifest 都没有，列表不可见；
+        // 夜间 cron 全经此进入）。捕获后记日志并尽力补写 failed manifest（写 manifest 再套 catch 防二次抛）
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RunAsync(slot, force);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Extraction pipeline crashed for '{Slot}'.", slot);
+                TryWriteFailedManifest(slot, ex);
+            }
+        });
         var message = $"Extraction started for slot '{slot}'. Poll GetAvailableVersions for progress.";
         return string.IsNullOrWhiteSpace(extraNote) ? message : $"{extraNote} {message}";
+    }
+
+    /// <summary>尽力补写 failed manifest（崩溃点未知故 Commit 为 null）；槽名非法/设置不可读/IO 失败时放弃，仅保留调用方日志。</summary>
+    private void TryWriteFailedManifest(string slotInput, Exception ex)
+    {
+        try
+        {
+            var slot = VersionSlot.SlotName(slotInput);
+            if (IsUnsafeSlotName(slot)) return;
+            var st = _settings();
+            VersionSlot.SaveManifest(st.OutputDir, slot,
+                new SlotManifest(VersionSlot.ToGitRef(slot), null, null, DateTimeOffset.UtcNow, SlotStatus.Failed, ex.Message));
+        }
+        catch
+        {
+            // best-effort：失败仅意味着少写一份 manifest，不再抛出
+        }
     }
 
     /// <summary>钉住并提取：保存 PinRef=槽名后启动提取（T6/T7 共享）。</summary>

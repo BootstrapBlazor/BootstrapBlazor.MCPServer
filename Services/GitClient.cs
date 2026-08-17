@@ -16,16 +16,16 @@ public interface IGitClient
     /// <summary>等价 git fetch --tags --prune。</summary>
     void Fetch(string workDir);
 
-    /// <summary>tag 或分支存在。</summary>
+    /// <summary>tag、本地分支或 refs/remotes/origin/{name} 存在（分支 origin 优先语义，T4 修复R1）。</summary>
     bool RefExists(string workDir, string refName);
 
-    /// <summary>检出 ref（tag 检出为 detached HEAD 属合法状态）。</summary>
+    /// <summary>检出 ref：分支检出 origin tip 的 commit（detached）；tag 按名检出（detached 属合法状态）。</summary>
     void Checkout(string workDir, string refName, bool force);
 
     /// <summary>HEAD 指向 commit 的短 SHA（7 位）。</summary>
     string HeadCommit(string workDir);
 
-    /// <summary>分支或 tag 指向 commit 的短 SHA（7 位）；两者皆不存在返回 null。跳过判定用（T4 注记①）。</summary>
+    /// <summary>分支（origin 优先，回退本地）或 tag 指向 commit 的短 SHA（7 位）；皆不存在返回 null。跳过判定用（T4 注记①/修复R1）。</summary>
     string? TipOf(string workDir, string refName);
 }
 
@@ -47,14 +47,23 @@ public sealed class GitClient : IGitClient
     public bool RefExists(string workDir, string refName)
     {
         using var repo = new Repository(workDir);
-        return repo.Tags[refName] != null || repo.Branches[refName] != null;
+        // T4 修复R1：Fetch 只推进 refs/remotes/origin/* 从不移动本地分支；非默认分支克隆后更是连本地引用都没有。
+        // 而 Branches 短名解析本地优先、远端回退拼 refs/remotes/{name} 缺 origin/ 前缀——短名永远落不到远端分支，
+        // 故这里显式补认 origin/{name}
+        return repo.Tags[refName] != null
+               || repo.Branches[refName] != null
+               || repo.Branches["origin/" + refName] != null;
     }
 
     public void Checkout(string workDir, string refName, bool force)
     {
         using var repo = new Repository(workDir);
-        // brief 笔误修正：CheckoutOptions 无 Force 布尔属性，LibGit2Sharp 0.31 API 为 CheckoutModifiers 枚举
-        Commands.Checkout(repo, refName, new CheckoutOptions
+        // brief 笔误修正：CheckoutOptions 无 Force 布尔属性，LibGit2Sharp 0.31 API 为 CheckoutModifiers 枚举。
+        // T4 修复R1：按名 Checkout("main") 只检出本地分支当前 tip、不做 fast-forward（本地分支停在克隆时 commit），
+        // 分支改为 detached 检出 origin tip 的 commit SHA 才真正跟随上游；tag 无本地/远端之分，按名检出不变
+        var originTip = repo.Branches["origin/" + refName]?.Tip ?? repo.Branches[refName]?.Tip;
+        var target = originTip?.Sha ?? refName;
+        Commands.Checkout(repo, target, new CheckoutOptions
         {
             CheckoutModifiers = force ? CheckoutModifiers.Force : CheckoutModifiers.None
         });
@@ -70,9 +79,14 @@ public sealed class GitClient : IGitClient
     {
         using var repo = new Repository(workDir);
         // brief 注记①笔误修正：取 7 位短 SHA 与 HeadCommit/manifest.Commit 同格式，可直接比对。
-        // Tag : ReferenceWrapper<GitObject> 并非 GitObject 子类，附注 tag 经 PeeledTarget 剥到 commit
+        // T4 修复R1：分支 origin 优先——本地分支停在克隆时 commit，读本地 tip 会让分支槽恒「up to date」谎报；
+        // Branches["origin/"+name] 经短名远端回退解析到 canonical refs/remotes/origin/*。
+        // tag 路径不动：附注 tag 经 PeeledTarget 剥壳（Tag : ReferenceWrapper<GitObject> 并非 GitObject 子类）
         var tag = repo.Tags[refName];
-        var sha = repo.Branches[refName]?.Tip.Sha ?? tag?.PeeledTarget.Sha ?? tag?.Target.Sha;
+        var sha = repo.Branches["origin/" + refName]?.Tip.Sha
+                  ?? repo.Branches[refName]?.Tip.Sha
+                  ?? tag?.PeeledTarget.Sha
+                  ?? tag?.Target.Sha;
         return sha?[..7];
     }
 }

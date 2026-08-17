@@ -1,6 +1,8 @@
 // BootstrapBlazor.McpServer.Test/ExtractionServiceTests.cs
-// 全部用 fake（FakeGit/FakeRunner）+ 真实临时目录，离线，不碰真 git/build/extractor。
+// 全部用 fake（FakeGit/FakeRunner）+ 真实临时目录，离线，不碰真 git/build/extractor；
+// 标注「真实 git」的用例例外：本地源仓库路径 clone/fetch，同样离线。
 using BootstrapBlazor.McpServer.Services;
+using LibGit2Sharp;
 using Microsoft.Extensions.Logging.Abstractions;
 
 public class ExtractionServiceTests
@@ -172,6 +174,83 @@ public class ExtractionServiceTests
         while (!File.Exists(VersionSlot.ManifestPath(s.OutputDir, "v10.8.1")) && DateTime.UtcNow < deadline)
             await Task.Delay(50);
         Assert.True(File.Exists(VersionSlot.ManifestPath(s.OutputDir, "v10.8.1")));
+    }
+
+    [Fact] // T4 修复R1 回归（真实 git 离线）：源仓库默认分支前进后，旧 ready manifest 不得谎报 up to date，须重提取到新 commit
+    public async Task BranchSlot_StaleReadyManifest_ReextractsAfterUpstreamAdvance()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ext-g-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var src = Path.Combine(root, "src"); var work = Path.Combine(root, "work"); var output = Path.Combine(root, "out");
+            var sig = new Signature("t", "t", DateTimeOffset.Now);
+            Repository.Init(src);
+            File.WriteAllText(Path.Combine(src, "a.txt"), "hello");
+            string branch; string c1Short; string c2Short;
+            using (var repo = new Repository(src))
+            {
+                Commands.Stage(repo, "a.txt");
+                c1Short = repo.Commit("init", sig, sig).Sha[..7];
+                branch = repo.Head.FriendlyName; // 动态取默认分支名，不假设 master/main
+            }
+            Repository.Clone(src, work); // work 本地分支停在 c1（真实场景的克隆时点）
+            Directory.CreateDirectory(Path.Combine(output, branch, "API"));
+            VersionSlot.SaveManifest(output, branch, new SlotManifest(branch, c1Short, null, DateTimeOffset.UtcNow, "ready"));
+            using (var repo = new Repository(src)) // 上游前进：c1 → c2
+            {
+                File.AppendAllText(Path.Combine(src, "a.txt"), " world");
+                Commands.Stage(repo, "a.txt");
+                c2Short = repo.Commit("advance", sig, sig).Sha[..7];
+            }
+            var settings = new AppSettingsModel { RepositoryUrl = src, LocalPath = work, OutputDir = output };
+            var svc = new ExtractionService(new GitClient(), new FakeRunner(),
+                (b, o) => Directory.CreateDirectory(Path.Combine(o, "API")),
+                () => settings, NullLogger<ExtractionService>.Instance);
+
+            var r = await svc.RunAsync(branch, force: false);
+
+            Assert.False(r.Skipped); // 核心：上游已前进，不得再报 up to date
+            Assert.True(r.Started);
+            var m = VersionSlot.LoadManifest(output, branch);
+            Assert.Equal("ready", m!.Status);
+            Assert.Equal(c2Short, m.Commit); // 重提取落在源仓库新 commit
+        }
+        finally
+        {
+            // 测试自有脚手架：git loose object 为只读，先去只读再删目录（best-effort，断言不受影响）
+            try
+            {
+                foreach (var f in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
+                    File.SetAttributes(f, FileAttributes.Normal);
+                Directory.Delete(root, true);
+            }
+            catch { /* best-effort */ }
+        }
+    }
+
+    [Fact] // T4 修复R2：fire-and-forget 管线崩溃要留下痕迹（日志 + failed manifest），而非 unobserved 静默吞掉
+    public async Task StartExtraction_PipelineCrash_WritesFailedManifest_DoesNotThrow()
+    {
+        var s = new AppSettingsModel();
+        s.OutputDir = Path.Combine(Path.GetTempPath(), "ext-t-" + Guid.NewGuid().ToString("N"));
+        var svc = new ExtractionService(new FakeGit(), new FakeRunner(),
+            (b, o) => throw new InvalidOperationException("extract boom"), // 模拟 DocsExtractor 崩溃
+            () => s, NullLogger<ExtractionService>.Instance);
+
+        var msg = svc.StartExtraction("main", force: true);
+        Assert.Contains("Extraction started", msg, StringComparison.OrdinalIgnoreCase);
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        SlotManifest? m = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            m = VersionSlot.LoadManifest(s.OutputDir, "main");
+            if (m?.Status == "failed") break;
+            await Task.Delay(50);
+        }
+        Assert.NotNull(m);
+        Assert.Equal("failed", m!.Status);
+        Assert.Contains("extract boom", m.LastError);
     }
 
     /// <summary>记录全部调用名；可用 *Result 属性控制返回值。</summary>
