@@ -162,7 +162,45 @@ public class GitClientTests
             git.RemoveWorktree(work, "wt-demo");
             Assert.False(Directory.Exists(wtPath));                        // 目录删净
             using (var w = new Repository(work))
+            {
                 Assert.Null(w.Worktrees["wt-demo"]);                       // 注册注销（.git/worktrees 无残留）
+                Assert.Null(w.Branches["wt-demo"]);                        // 检出分支删净（Add 以 name 建分支、Prune 不删）
+            }
+        }
+        finally
+        {
+            CleanupTree(root);
+        }
+    }
+
+    [Fact] // 生产事故回归（第二批验收 blocker）：同仓库同名 worktree 第二次创建不得撞 "reference already exists"——
+            // RemoveWorktree 当场删净同名分支后，create→remove→create 再成；清理职责在当前提取收尾，非下次请求
+    public void Worktree_RecreateSameName_InSameRepo_Succeeds()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "git-t-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var src = MakeSourceRepo(root);
+            var work = Path.Combine(root, "work");
+            var git = new GitClient();
+            git.Clone(src, work);
+            var sha = git.TipOf(work, "v9.9.9");
+            var wtPath = Path.Combine(root, "wt-demo");
+
+            git.CreateWorktree(work, "wt-demo", wtPath, sha);              // 第一次（等价首次部署提取）
+            git.RemoveWorktree(work, "wt-demo");                          // 第一次收尾清理
+            git.CreateWorktree(work, "wt-demo", wtPath, sha);              // 第二次（等价重提取）——修复前此行抛 reference already exists
+
+            Assert.True(Directory.Exists(wtPath));
+            using (var wt = new Repository(wtPath))
+                Assert.Equal(sha, wt.Head.Tip.Sha[..7]);                   // 重建后仍检出于指定 SHA
+            git.RemoveWorktree(work, "wt-demo");
+            using (var w = new Repository(work))
+            {
+                Assert.Null(w.Worktrees["wt-demo"]);
+                Assert.Null(w.Branches["wt-demo"]);                        // 两轮之后仍三净（注册/目录/分支）
+            }
+            Assert.False(Directory.Exists(wtPath));
         }
         finally
         {

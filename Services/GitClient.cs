@@ -31,8 +31,9 @@ public interface IGitClient
     /// <summary>并行提取：于 commitSha（TipOf 解析产物，勿裸传槽短名）创建 worktree 至 path（detached 检出于该 commit；路径残留先健壮清除）。</summary>
     void CreateWorktree(string workDir, string name, string path, string commitSha);
 
-    /// <summary>并行提取：注销 name 的 worktree 注册并健壮删除其目录（Windows 重试链 ≤3 次 ×500ms，全平台清只读属性）；
-    /// name 未注册时为安全 no-op（残留目录由下次 CreateWorktree 同名重建前清理兜底）。</summary>
+    /// <summary>并行提取：注销 name 的 worktree 注册、健壮删除其目录（Windows 重试链 ≤3 次 ×500ms，全平台清只读属性），
+    /// 并删除 Add 时创建的同名检出分支——**每次提取的 finally 当场删净，正常路径零残留**；
+    /// name 未注册时为安全 no-op（异常路径的残留由下次 CreateWorktree 同名重建前清理兜底）。</summary>
     void RemoveWorktree(string workDir, string name);
 }
 
@@ -104,6 +105,10 @@ public sealed class GitClient : IGitClient
         // 0.31 实测：libgit2 不创建中间目录，父目录缺失直接抛 "failed to make directory"——Worktrees/{slot} 首建须自备
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var repo = new Repository(workDir);
+        // 崩溃恢复兜底（非常规清理）：进程被杀等异常路径可能在 Add 后留下同名分支/注册/目录——
+        // 正常路径的清理在 RemoveWorktree（每次提取的 finally 当场删净），此处仅为异常后自愈
+        var staleBranch = repo.Branches[name];
+        if (staleBranch != null) repo.Branches.Remove(staleBranch);
         // spec §4.2 实证形态：Add(committishOrBranchSpec, name, path, isLocked)——无 WorktreeAddOptions 类；
         // committish 收 TipOf 的（7 位短）SHA，libgit2 可直接解析并 detached 检出于该 commit（spec §4.3：勿传裸槽短名）
         repo.Worktrees.Add(commitSha, name, path, isLocked: false);
@@ -129,6 +134,12 @@ public sealed class GitClient : IGitClient
         repo.Worktrees.Prune(wt, ifLocked: false);
         // 兜底：Prune 未删净（Windows 句柄残留等）时健壮删除；重试穷尽的最终失败上抛，由调用方（ExtractionService）catch 记 Warning
         RobustDelete(wtPath);
+        // 生产事故根因（第二批验收 blocker）：Add 传 committish 时以 name 创建同名分支（refs/heads/{name}）作检出载体，
+        // Prune 只注销注册**不删该分支**——不在此删净则同名 worktree 第二次创建（重提取/夜间刷新）即撞
+        // "reference already exists" 立败。删除职责归当前提取的收尾（本方法由 finally 调用）：分支仅作检出车辆，
+        // Prune 后无人引用，当场删除——正常路径零残留，不依赖下次请求
+        var branch = repo.Branches[name];
+        if (branch != null) repo.Branches.Remove(branch);
     }
 
     /// <summary>
