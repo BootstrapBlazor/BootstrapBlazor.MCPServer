@@ -107,8 +107,8 @@
 
                 @if (!string.IsNullOrEmpty(_slotResult))
                 {
-                    <div class="alert alert-success mt-3" role="alert">
-                        <i class="fa-solid fa-check-circle me-2"></i> @_slotResult
+                    <div class="alert @(_slotIsError ? "alert-danger" : "alert-success") mt-3" role="alert">
+                        <i class="@(_slotIsError ? "fa-solid fa-circle-exclamation" : "fa-solid fa-check-circle") me-2"></i> @_slotResult
                     </div>
                 }
             </BodyTemplate>
@@ -119,6 +119,7 @@
 @code {
     private string _syncResult = "";
     private string _slotResult = "";
+    private bool _slotIsError; // Imp-4：结果按语义分 success/danger 两色（错误文案配 alert-danger）
     private string _newRef = "";
     private List<SlotSummary> _slots = [];
     private AppSettingsModel _settings = new();
@@ -145,7 +146,8 @@
         }
         else
         {
-            _syncResult = Ext.StartExtraction(VersionSlot.SlotName(pin), force: true);
+            // Imp-2e：不再直显服务层英文串，映射为本地化提示（区分「已启动」/「已在进行中」两种语义）
+            _syncResult = LocalizeStartMessage(Ext.StartExtraction(VersionSlot.SlotName(pin), force: true));
         }
     }
 
@@ -156,7 +158,8 @@
 
     private void OnReExtract(string slotName)
     {
-        _slotResult = Ext.StartExtraction(slotName, force: true);
+        _slotResult = LocalizeStartMessage(Ext.StartExtraction(slotName, force: true));
+        _slotIsError = false;
         OnRefreshSlots();
     }
 
@@ -169,7 +172,10 @@
             Category = SwalCategory.Question
         });
         if (!confirmed) return;
-        _slotResult = Ext.DeleteSlot(slotName);
+        var msg = Ext.DeleteSlot(slotName);
+        _slotResult = msg;
+        _slotIsError = msg.StartsWith("Invalid", StringComparison.OrdinalIgnoreCase)
+                       || msg.Contains("cannot be deleted", StringComparison.OrdinalIgnoreCase); // 拒绝删除（非法槽名/钉住槽）按错误渲染
         OnRefreshSlots();
     }
 
@@ -178,6 +184,7 @@
         if (string.IsNullOrWhiteSpace(_newRef))
         {
             _slotResult = Localizer["NewRefRequired"];
+            _slotIsError = true;
             return;
         }
         var slot = VersionSlot.SlotName(_newRef);
@@ -185,11 +192,19 @@
         if (ExtractionService.IsUnsafeSlotName(slot))
         {
             _slotResult = string.Format(Localizer["InvalidSlotName"], slot);
+            _slotIsError = true;
             return;
         }
-        _slotResult = Ext.StartExtraction(slot, force: true);
+        _slotResult = LocalizeStartMessage(Ext.StartExtraction(slot, force: true));
+        _slotIsError = false;
         OnRefreshSlots();
     }
+
+    /// <summary>Imp-2e：启动类操作的服务层提示映射为本地化文案（busy 语义单独成键，不与「已启动」混淆）。</summary>
+    private string LocalizeStartMessage(string serviceMessage)
+        => serviceMessage.Contains("already in progress", StringComparison.OrdinalIgnoreCase)
+            ? Localizer["ExtractionInProgress"]
+            : Localizer["ExtractStarted"];
 
     private static string GetStatusBadgeClass(string status) => status switch
     {

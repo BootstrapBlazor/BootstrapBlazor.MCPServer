@@ -31,7 +31,9 @@
         "ExtractNewVersion": "提取新版本",
         "NewRefPlaceHolder": "v10.8.1 / main",
         "NewRefRequired": "请输入版本号或分支名。",
-        "InvalidSlotName": "非法的槽名「{0}」。"
+        "InvalidSlotName": "非法的槽名「{0}」。",
+        "ExtractStarted": "提取已开始，正在后台运行；点击「刷新」查看进度。",
+        "ExtractionInProgress": "已有提取任务正在进行中；点击「刷新」查看进度。"
     },
     "BootstrapBlazor.McpServer.Components.Pages.Config": {
         "PageTitle": "全局配置 - MCP Server",

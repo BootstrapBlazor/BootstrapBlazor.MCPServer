@@ -31,7 +31,9 @@
         "ExtractNewVersion": "Extract New Version",
         "NewRefPlaceHolder": "v10.8.1 / main",
         "NewRefRequired": "Please enter a version or branch name.",
-        "InvalidSlotName": "Invalid slot name '{0}'."
+        "InvalidSlotName": "Invalid slot name '{0}'.",
+        "ExtractStarted": "Extraction started and running in the background. Click Refresh to see progress.",
+        "ExtractionInProgress": "An extraction is already in progress. Click Refresh to see progress."
     },
     "BootstrapBlazor.McpServer.Components.Pages.Config": {
         "PageTitle": "Configuration - MCP Server",
