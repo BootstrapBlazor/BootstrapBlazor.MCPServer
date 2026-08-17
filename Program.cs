@@ -74,7 +74,7 @@ app.Services.UseScheduler(scheduler =>
 // REST HTTP API Endpoints for external agents/LLMs (Dify, FastGPT, etc.)
 app.MapGet("/api/components", (McpService mcp) =>
 {
-    return Results.Ok(mcp.GetComponentList());
+    return Results.Ok(mcp.GetComponentList(new McpService.GetComponentListArgs()));
 });
 
 app.MapGet("/api/components/search", (string keyword, McpService mcp) =>

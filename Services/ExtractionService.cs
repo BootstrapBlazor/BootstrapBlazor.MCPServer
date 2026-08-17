@@ -218,8 +218,9 @@ public sealed class ExtractionService
         }
     }
 
-    /// <summary>拒绝路径穿越形槽名：纯点段（"."、".." 等）或含任意路径分隔符（"/"、"\"）。</summary>
-    private static bool IsUnsafeSlotName(string slot)
+    /// <summary>拒绝路径穿越形槽名：纯点段（"."、".." 等）或含任意路径分隔符（"/"、"\"）。
+    /// T6 起对 McpService 共享（internal）：ResolveDocsRoot 命中检查复用同一守卫。</summary>
+    internal static bool IsUnsafeSlotName(string slot)
         => slot.Length == 0
            || slot.Trim('.').Length == 0
            || slot.Contains('/')

@@ -13,38 +13,60 @@ public class McpService
     private readonly AiIntegrationService _aiService;
     private readonly ILogger<McpService> _logger;
     private readonly AppSettingsManager _settingsManager;
+    private readonly ExtractionService _extraction;
 
-    public McpService(DocsExtractorService extractor, AiIntegrationService aiService, ILogger<McpService> logger, AppSettingsManager settingsManager)
+    public McpService(DocsExtractorService extractor, AiIntegrationService aiService, ILogger<McpService> logger, AppSettingsManager settingsManager, ExtractionService extraction)
     {
         _extractor = extractor;
         _aiService = aiService;
         _logger = logger;
         _settingsManager = settingsManager;
+        _extraction = extraction;
     }
 
+    public class GetComponentListArgs
+    {
+        /// <summary>可选的目标版本（如 10.8.1）；不传则解析钉住槽（PinRef）。</summary>
+        public string? Version { get; set; }
+    }
+
+    /// <summary>
+    /// 获取指定版本文档集中的组件清单。
+    /// 建议传入当前项目实际引用的 BootstrapBlazor 版本（如 10.8.1）；不传时使用钉住槽（PinRef），遗产模式（未配置 PinRef）使用根目录产物。
+    /// </summary>
     [McpServerTool]
-    public string GetComponentList()
+    public string GetComponentList(GetComponentListArgs args)
     {
         var settings = _settingsManager.LoadSettings();
-        var apiPath = Path.Combine(settings.OutputDir, "API");
-        if (!Directory.Exists(apiPath)) return "Documentation not found.";
-
+        var root = ResolveDocsRoot(settings, args.Version, out var notice);
+        if (root == null) return notice!;
+        var apiPath = Path.Combine(root, "API");
+        if (!Directory.Exists(apiPath)) return WithNotice(notice, "Documentation not found.");
         var files = Directory.GetFiles(apiPath, "*.md");
         var componentNames = files.Select(Path.GetFileNameWithoutExtension).ToArray();
-        return string.Join("\n", componentNames);
+        return WithNotice(notice, string.Join("\n", componentNames));
     }
 
     public class SearchComponentArgs
     {
         public string Keyword { get; set; } = string.Empty;
+
+        /// <summary>可选的目标版本（如 10.8.1）；不传则解析钉住槽（PinRef）。</summary>
+        public string? Version { get; set; }
     }
 
+    /// <summary>
+    /// 按关键字搜索指定版本文档集中的组件。
+    /// 建议传入当前项目实际引用的 BootstrapBlazor 版本（如 10.8.1）；不传时使用钉住槽（PinRef），遗产模式（未配置 PinRef）使用根目录产物。
+    /// </summary>
     [McpServerTool]
     public string SearchComponentKeyword(SearchComponentArgs args)
     {
         var settings = _settingsManager.LoadSettings();
-        var apiPath = Path.Combine(settings.OutputDir, "API");
-        if (!Directory.Exists(apiPath)) return "Documentation not found at " + apiPath;
+        var root = ResolveDocsRoot(settings, args.Version, out var notice);
+        if (root == null) return notice!;
+        var apiPath = Path.Combine(root, "API");
+        if (!Directory.Exists(apiPath)) return WithNotice(notice, "Documentation not found at " + apiPath);
 
         var files = Directory.GetFiles(apiPath, "*.md");
         var results = new System.Collections.Generic.List<string>();
@@ -58,46 +80,61 @@ public class McpService
             }
         }
 
-        if (results.Count == 0) return $"No components found matching the keyword '{args.Keyword}'.";
-        return string.Join("\n", results);
+        if (results.Count == 0) return WithNotice(notice, $"No components found matching the keyword '{args.Keyword}'.");
+        return WithNotice(notice, string.Join("\n", results));
     }
 
     public class GetComponentDocsArgs
     {
         public string ComponentName { get; set; } = string.Empty;
+
+        /// <summary>可选的目标版本（如 10.8.1）；不传则解析钉住槽（PinRef）。</summary>
+        public string? Version { get; set; }
     }
 
     /// <summary>
-    /// 根据组件名直接返回原始文档信息（API 参数表 + 代码示例），不经过 AI 处理。
+    /// 根据组件名直接返回指定版本的原始文档信息（API 参数表 + 代码示例），不经过 AI 处理。
+    /// 建议传入当前项目实际引用的 BootstrapBlazor 版本（如 10.8.1）；不传时使用钉住槽（PinRef），遗产模式（未配置 PinRef）使用根目录产物。
     /// </summary>
     [McpServerTool]
     public string GetComponentDocs(GetComponentDocsArgs args)
     {
         var settings = _settingsManager.LoadSettings();
-        var (apiContent, sampleContent, error) = LoadComponentDocs(settings, args.ComponentName);
-        if (error != null) return error;
+        var root = ResolveDocsRoot(settings, args.Version, out var notice);
+        if (root == null) return notice!;
+        var (apiContent, sampleContent, error) = LoadComponentDocs(root, args.ComponentName);
+        if (error != null) return WithNotice(notice, error);
 
-        return $"# Component: {args.ComponentName}\n\n## API\n{apiContent}\n\n## Samples\n{sampleContent}";
+        return WithNotice(notice, $"# Component: {args.ComponentName}\n\n## API\n{apiContent}\n\n## Samples\n{sampleContent}");
     }
 
     public class AskComponentExpertArgs
     {
         public string ComponentName { get; set; } = string.Empty;
         public string Question { get; set; } = string.Empty;
+
+        /// <summary>可选的目标版本（如 10.8.1）；不传则解析钉住槽（PinRef）。</summary>
+        public string? Version { get; set; }
     }
 
+    /// <summary>
+    /// 向 BootstrapBlazor 专家 AI 提问指定版本的组件问题（基于该版本文档回答）。
+    /// 建议传入当前项目实际引用的 BootstrapBlazor 版本（如 10.8.1）；不传时使用钉住槽（PinRef），遗产模式（未配置 PinRef）使用根目录产物。
+    /// </summary>
     [McpServerTool]
     public async Task<string> AskComponentExpert(AskComponentExpertArgs args)
     {
         var settings = _settingsManager.LoadSettings();
-        var (apiContent, sampleContent, error) = LoadComponentDocs(settings, args.ComponentName);
-        if (error != null) return error;
+        var root = ResolveDocsRoot(settings, args.Version, out var notice);
+        if (root == null) return notice!;
+        var (apiContent, sampleContent, error) = LoadComponentDocs(root, args.ComponentName);
+        if (error != null) return WithNotice(notice, error);
 
         // 如果 AI 未启用，直接返回原始文档
         if (!settings.AiEnabled)
         {
             _logger.LogInformation("AI is disabled. Returning raw documentation for '{Component}'.", args.ComponentName);
-            return $"# Component: {args.ComponentName}\n\n## API\n{apiContent}\n\n## Samples\n{sampleContent}";
+            return WithNotice(notice, $"# Component: {args.ComponentName}\n\n## API\n{apiContent}\n\n## Samples\n{sampleContent}");
         }
 
         var systemPrompt = $@"You are a senior BootstrapBlazor expert. The user is asking a question about the component '{args.ComponentName}'.
@@ -115,17 +152,115 @@ Based strictly on the API and examples provided above (and your general Blazor s
 If writing code, ensure you use the exact parameter names listed in the API table.";
 
         var answer = await _aiService.AskExpertAsync(systemPrompt, args.Question);
-        return answer;
+        return WithNotice(notice, answer);
     }
+
+    /// <summary>
+    /// 列出本地已提取的文档版本槽（槽名 | BootstrapBlazor 版本 | commit | 状态 | 是否钉住）；遗产模式时附注提示。
+    /// </summary>
+    [McpServerTool]
+    public string GetAvailableVersions()
+    {
+        var legacy = string.IsNullOrWhiteSpace(_settingsManager.LoadSettings().PinRef) ? "\n(legacy mode: no PinRef configured)" : "";
+        return string.Join("\n", _extraction.GetAvailableVersions().Select(s =>
+            $"{s.SlotName} | BB {s.BootstrapBlazorVersion ?? "?"} | {s.Commit ?? "?"} | {s.Status} | {(s.IsPinned ? "[PINNED]" : "")}")) + legacy;
+    }
+
+    public class PinVersionArgs
+    {
+        /// <summary>要钉住的 ref 或版本号（如 10.8.1、v10.8.1、main）。</summary>
+        public string Ref { get; set; } = "";
+    }
+
+    /// <summary>
+    /// 【状态变更操作】钉住指定 BootstrapBlazor 版本（写入 PinRef）并触发后台提取，立即返回；进度请轮询 GetAvailableVersions。
+    /// 建议传入当前项目实际引用的 BootstrapBlazor 版本（如 10.8.1）。
+    /// </summary>
+    [McpServerTool]
+    public string PinVersion(PinVersionArgs args)
+    {
+        VersionSlot.SlotName(args.Ref); // 空 ref 防御（SlotName 对空白输入抛 ArgumentException）；brief 中槽变量未使用，此处收敛为纯校验调用
+        return _extraction.PinAndExtract(_settingsManager, args.Ref); // 保存 PinRef + StartExtraction（force:false → 槽已 ready 时后台任务自行跳过）
+    }
+
+    public class ExtractVersionArgs
+    {
+        /// <summary>要提取的 ref 或版本号（如 10.8.1、v10.8.1、main）。</summary>
+        public string Ref { get; set; } = "";
+    }
+
+    /// <summary>
+    /// 【状态变更操作】强制重新提取指定版本到独立槽（不改动 PinRef），立即返回、提取后台进行；进度请轮询 GetAvailableVersions。
+    /// </summary>
+    [McpServerTool]
+    public string ExtractVersion(ExtractVersionArgs args)
+        => _extraction.StartExtraction(VersionSlot.SlotName(args.Ref), force: true);
+
+    /// <summary>
+    /// 解析文档根目录（纯函数，可测）。规则（顺序即优先级）：
+    /// ① version 非空 → 归一化 → 命中槽（目录存在）→ 返回槽路径；
+    /// ② PinRef 空（遗产模式）→ 忽略 version，返回 OutputDir 根目录并附 legacy notice；
+    /// ③ 未命中 → 返回 null，notice 附可用槽清单；
+    /// ④ version 空 → PinRef 非空且其槽存在 → 返回槽；否则返回 OutputDir 根目录（兼容未提取场景，notice=null）。
+    /// </summary>
+    internal static string? ResolveDocsRoot(AppSettingsModel settings, string? version, out string? notice)
+    {
+        notice = null;
+        var outputDir = settings.OutputDir;
+
+        if (!string.IsNullOrWhiteSpace(version))
+        {
+            var slot = VersionSlot.Normalize(version);
+            if (slot == null || ExtractionService.IsUnsafeSlotName(slot))
+            {
+                // 与 T4 同一守卫（台账折入项）：路径穿越形输入不当槽名用，按未命中处理
+                notice = $"Invalid version '{version}'. Available slots: {ListSlots(outputDir)}.";
+                return null;
+            }
+            if (Directory.Exists(Path.Combine(outputDir, slot)))
+                return Path.Combine(outputDir, slot);
+
+            if (string.IsNullOrWhiteSpace(settings.PinRef))
+            {
+                notice = "(legacy mode: no PinRef configured; version parameter ignored, using root artifacts)";
+                return outputDir;
+            }
+
+            notice = $"Version '{version}' (slot '{slot}') not found. Available slots: {ListSlots(outputDir)}. Use ExtractVersion to extract it first.";
+            return null;
+        }
+
+        var pinned = VersionSlot.Normalize(settings.PinRef);
+        if (pinned != null && !ExtractionService.IsUnsafeSlotName(pinned) && Directory.Exists(Path.Combine(outputDir, pinned)))
+            return Path.Combine(outputDir, pinned);
+
+        // 兼容未提取场景（含钉住槽尚未提取完成）：回落到根目录产物
+        return outputDir;
+    }
+
+    /// <summary>列出 OutputDir 下的候选槽目录名（排除 .staging-* 等点前缀临时目录）；无候选时返回 "(none)"。</summary>
+    private static string ListSlots(string outputDir)
+    {
+        if (!Directory.Exists(outputDir)) return "(none)";
+        var names = Directory.GetDirectories(outputDir)
+            .Select(Path.GetFileName)
+            .Where(n => !string.IsNullOrEmpty(n) && !n.StartsWith('.'))
+            .ToList();
+        return names.Count > 0 ? string.Join(", ", names) : "(none)";
+    }
+
+    /// <summary>notice 非空时在返回文案前附一行前缀注记（遗产模式提示等），否则原样返回。</summary>
+    private static string WithNotice(string? notice, string content)
+        => string.IsNullOrWhiteSpace(notice) ? content : $"{notice}\n{content}";
 
     /// <summary>
     /// 通用方法：根据组件名加载 API 文档和示例代码。
     /// 返回 (apiContent, sampleContent, error)，error 不为 null 时表示找不到组件。
     /// </summary>
-    private (string apiContent, string sampleContent, string? error) LoadComponentDocs(AppSettingsModel settings, string componentName)
+    private (string apiContent, string sampleContent, string? error) LoadComponentDocs(string root, string componentName)
     {
-        var apiDir = Path.Combine(settings.OutputDir, "API");
-        var samplesDir = Path.Combine(settings.OutputDir, "Samples");
+        var apiDir = Path.Combine(root, "API");
+        var samplesDir = Path.Combine(root, "Samples");
 
         var apiFile = Path.Combine(apiDir, $"{componentName}.md");
         var sampleFile = Path.Combine(samplesDir, $"{componentName}.md");
