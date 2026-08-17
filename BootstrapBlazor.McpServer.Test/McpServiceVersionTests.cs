@@ -64,4 +64,19 @@ public class McpServiceVersionTests
         var root = McpService.ResolveDocsRoot(Settings("v10.9.0", o), null, out _);   // v10.9.0 槽不存在
         Assert.Equal(o, root);
     }
+
+    [Theory] // T6 修复R1：路径穿越/盘符形 version 一律按非法处理，root 不得逃出 OutputDir
+    [InlineData("c:")]    // 盘符形：Path.Combine(outputDir, "c:") 直接返回 "c:"（驱动器相对根），旧守卫漏放
+    [InlineData("..")]    // 纯点段
+    [InlineData("a/b")]   // 含路径分隔符
+    public void UnsafeVersion_ReturnsNullWithInvalidNotice(string version)
+    {
+        var o = Path.Combine(Path.GetTempPath(), "mcp6-" + Guid.NewGuid().ToString("N"));
+        MakeSlot(o, "v10.8.1");
+        var root = McpService.ResolveDocsRoot(Settings("v10.8.1", o), version, out var notice);
+        Assert.Null(root);
+        Assert.NotNull(notice);
+        Assert.Contains("Invalid", notice, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("v10.8.1", notice); // notice 附可用槽清单
+    }
 }

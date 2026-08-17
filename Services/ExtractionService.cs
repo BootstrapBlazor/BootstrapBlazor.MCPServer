@@ -218,13 +218,16 @@ public sealed class ExtractionService
         }
     }
 
-    /// <summary>拒绝路径穿越形槽名：纯点段（"."、".." 等）或含任意路径分隔符（"/"、"\"）。
-    /// T6 起对 McpService 共享（internal）：ResolveDocsRoot 命中检查复用同一守卫。</summary>
+    /// <summary>拒绝路径穿越形槽名：纯点段（"."、".." 等）、含任意路径分隔符（"/"、"\"）或卷分隔符（":"）。
+    /// T6 起对 McpService 共享（internal）：ResolveDocsRoot 命中检查复用同一守卫。
+    /// T6 修复R1：补 VolumeSeparatorChar——盘符形（"c:"、"c:xxx"）被 Path.Combine 视为驱动器相对根直接原样返回，
+    /// 可令文档根目录逃出 OutputDir 不变量。</summary>
     internal static bool IsUnsafeSlotName(string slot)
         => slot.Length == 0
            || slot.Trim('.').Length == 0
            || slot.Contains('/')
-           || slot.Contains('\\');
+           || slot.Contains('\\')
+           || slot.Contains(Path.VolumeSeparatorChar);
 
     /// <summary>注记②：读构建产物 DLL 的 FileVersion；文件缺失/读取失败返回 null。</summary>
     private static string? ReadBbVersion(string localPath)
