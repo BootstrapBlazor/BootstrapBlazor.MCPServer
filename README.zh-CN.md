@@ -198,7 +198,7 @@ docker run -d \
 | `PinVersion` | 【状态变更操作】写入 `PinRef` 并触发后台提取，立即返回 |
 | `ExtractVersion` | 【状态变更操作】为任意 ref 建独立槽，**不改动** `PinRef` |
 
-`PinVersion` / `ExtractVersion` 均为 fire-and-forget：立即返回「Extraction started … Poll GetAvailableVersions for progress」，轮询 `GetAvailableVersions` 至槽状态为 `ready` 即可。提取由单锁互斥串行——已有提取进行中时新请求返回「Extraction already in progress」。
+`PinVersion` / `ExtractVersion` 均为 fire-and-forget：立即返回「Extraction started … Poll GetAvailableVersions for progress」，轮询 `GetAvailableVersions` 至槽状态为 `ready` 即可。提取**按槽并行**：每个槽在自己的临时 git worktree 中构建（检出于该槽解析出的 commit，运行后即删——成败都删），同槽仍互斥——对正在提取的槽再次发起请求返回「Extraction already in progress for slot '{slot}'.」。并行由两道闸约束：所有 clone/fetch 操作经全局锁串行（LibGit2Sharp 非线程安全）；同时最多 2 个 build 在跑——后续请求排队等待后继续，不会被拒绝。
 
 ### 新增 REST 端点
 

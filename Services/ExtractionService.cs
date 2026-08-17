@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See License.txt in the project root for license information.
 // Website: https://www.blazor.zone
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -21,7 +22,8 @@ public sealed record ExtractionResult(bool Started, bool Skipped, string SlotNam
 public sealed record SlotSummary(string SlotName, string Ref, string? Commit, string? BootstrapBlazorVersion,
     DateTimeOffset ExtractedAt, string Status, bool IsPinned);
 
-/// <summary>版本槽提取流水线（fetch/checkout/build/staging 原子替换/manifest/互斥）。单例，DI 注册于 T7。</summary>
+/// <summary>版本槽提取流水线（fetch/clone/build/staging 原子替换/manifest/按槽互斥）。单例，DI 注册于 T7。
+/// 并行提取（spec §4.3）：异槽并行（每槽独立 worktree 即用即删）+ fetch/clone 全局锁 + 并发上限 2。</summary>
 public sealed class ExtractionService
 {
     private const string BuildArguments = "build src/BootstrapBlazor/BootstrapBlazor.csproj -c Release -f net10.0 /p:LangVersion=preview /p:RunTargetFramework=bypass";
@@ -31,7 +33,9 @@ public sealed class ExtractionService
     private readonly Action<string, string> _extract;
     private readonly Func<AppSettingsModel> _settings;
     private readonly ILogger<ExtractionService> _logger;
-    private readonly SemaphoreSlim _lock = new(1, 1);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _slotLocks = new();
+    private readonly SemaphoreSlim _capacity = new(2);      // 全局并发上限：同时最多 2 个 build（await 排队等待、不拒绝）
+    private readonly SemaphoreSlim _fetchLock = new(1, 1);  // LibGit2Sharp Repository 非线程安全：Clone/Fetch 必在持锁内
 
     public ExtractionService(IGitClient git, IProcessRunner runner, Action<string, string> extract,
         Func<AppSettingsModel> settings, ILogger<ExtractionService> logger)
@@ -43,7 +47,8 @@ public sealed class ExtractionService
         _logger = logger;
     }
 
-    /// <summary>互斥内跑完整提取流水线；槽 ready 且内容未变时跳过（nightly 幂等）。</summary>
+    /// <summary>槽级互斥 + 并发上限内跑完整提取流水线；槽 ready 且内容未变时跳过（nightly 幂等）。
+    /// spec §4.3：异槽并行、同槽 WaitAsync(0) 占用即 busy（文案带槽名）。</summary>
     public async Task<ExtractionResult> RunAsync(string refOrVersion, bool force)
     {
         var slot = VersionSlot.SlotName(refOrVersion);
@@ -51,17 +56,26 @@ public sealed class ExtractionService
         if (IsUnsafeSlotName(slot))
             return new ExtractionResult(false, false, slot, $"Invalid slot name '{slot}'.");
 
-        if (!await _lock.WaitAsync(0))
-            return new ExtractionResult(false, false, slot, "Extraction already in progress.");
+        var slotLock = _slotLocks.GetOrAdd(slot, _ => new SemaphoreSlim(1, 1));
+        if (!await slotLock.WaitAsync(0))
+            return new ExtractionResult(false, false, slot, $"Extraction already in progress for slot '{slot}'.");
 
         try
         {
-            // 注记③：流水线主体放 Task.Run——互斥持有期间不阻塞调用方线程，并发测试（剧本E）真实成立
-            return await Task.Run(() => RunPipeline(slot, force));
+            await _capacity.WaitAsync(); // 并发上限：排队等待、不拒绝
+            try
+            {
+                // 注记③：流水线主体放 Task.Run——互斥持有期间不阻塞调用方线程，并发测试（剧本E）真实成立
+                return await Task.Run(() => RunPipeline(slot, force));
+            }
+            finally
+            {
+                _capacity.Release();
+            }
         }
         finally
         {
-            _lock.Release();
+            slotLock.Release();
         }
     }
 
@@ -78,10 +92,15 @@ public sealed class ExtractionService
             {
                 return new ExtractionResult(false, true, slot, $"Slot '{slot}' ready (tag immutable).");
             }
-            // 分支：fetch 后取远端分支 tip 与 manifest commit 比对（注记①：checkout 前的 HEAD 不代表目标 ref）
-            _git.Fetch(st.LocalPath);
-            var tip = _git.TipOf(st.LocalPath, gitRef);
-            if (tip is not null && tip == existing.Commit)
+            // 分支：fetch 锁内 fetch 后取远端分支 tip 与 manifest commit 比对（注记①：主仓库 HEAD 不代表目标 ref）
+            var upToDate = false;
+            InFetchLock(() =>
+            {
+                _git.Fetch(st.LocalPath);
+                var tip = _git.TipOf(st.LocalPath, gitRef);
+                upToDate = tip is not null && tip == existing.Commit;
+            });
+            if (upToDate)
             {
                 return new ExtractionResult(false, true, slot, $"Slot '{slot}' up to date.");
             }
@@ -90,47 +109,99 @@ public sealed class ExtractionService
         // 走到这里 = 需要真正提取
         if (!_git.IsValid(st.LocalPath))
         {
-            _git.Clone(st.RepositoryUrl, st.LocalPath);
+            // clone 双检锁（spec §4.3 折入）：进锁后重验 IsValid 再 Clone——两槽并发首提取只 Clone 一次
+            InFetchLock(() =>
+            {
+                if (!_git.IsValid(st.LocalPath)) _git.Clone(st.RepositoryUrl, st.LocalPath);
+            });
         }
         if (!_git.RefExists(st.LocalPath, gitRef))
         {
-            _git.Fetch(st.LocalPath);
+            InFetchLock(() => _git.Fetch(st.LocalPath));
             if (!_git.RefExists(st.LocalPath, gitRef))
             {
                 return new ExtractionResult(false, false, slot, $"Ref '{gitRef}' not found after fetch.");
             }
         }
-        _git.Checkout(st.LocalPath, gitRef, force: true);
-        var commit = _git.HeadCommit(st.LocalPath); // Clone 之后必有 HEAD，unborn 不可达
+        // spec §4.3 唯一 SHA 解析点：worktree committish 与 manifest.Commit 共用同一次 TipOf 结果
+        // （分支 origin 优先 / tag PeeledTarget 剥壳），build 后不得二次 TipOf——防并发 fetch 在 build 窗口
+        // 推进 ref 导致 manifest 与内容错标。ref 已由上方 RefExists 验证存在，null 属不可达防御
+        var sha = _git.TipOf(st.LocalPath, gitRef);
+        if (sha is null)
+        {
+            return new ExtractionResult(false, false, slot, $"Ref '{gitRef}' could not be resolved.");
+        }
+
+        var worktreePath = Path.Combine(Path.GetDirectoryName(st.LocalPath)!, "Worktrees", slot);
         var staging = Path.Combine(st.OutputDir, $".staging-{slot}");
         if (Directory.Exists(staging)) Directory.Delete(staging, true);
         VersionSlot.SaveManifest(st.OutputDir, slot,
-            (existing ?? new SlotManifest(gitRef, commit, null, DateTimeOffset.UtcNow, SlotStatus.Extracting))
-            with { Status = SlotStatus.Extracting, Commit = commit });
-        var exit = _runner.Run("dotnet", BuildArguments, st.LocalPath);
-        if (exit != 0)
+            (existing ?? new SlotManifest(gitRef, sha, null, DateTimeOffset.UtcNow, SlotStatus.Extracting))
+            with { Status = SlotStatus.Extracting, Commit = sha });
+        // spec §4.1：worktree 即用即删——提取主体在独立 worktree 上跑，主仓库工作树不被检出互踩（并行的根基）
+        _git.CreateWorktree(st.LocalPath, $"wt-{slot}", worktreePath, sha);
+        try
         {
-            // 失败：槽目录旧产物不动（仅 manifest 改记 failed），staging 留待下轮清理
+            var exit = _runner.Run("dotnet", BuildArguments, worktreePath); // 工作目录=worktree，命令串不变
+            if (exit != 0)
+            {
+                // 失败：槽目录旧产物不动（仅 manifest 改记 failed），staging 留待下轮清理
+                VersionSlot.SaveManifest(st.OutputDir, slot,
+                    new SlotManifest(gitRef, sha, null, DateTimeOffset.UtcNow, SlotStatus.Failed, $"dotnet build exit {exit}"));
+                return new ExtractionResult(false, false, slot, $"Extraction failed: dotnet build exit {exit}. Slot '{slot}' keeps previous artifacts.");
+            }
+            _extract(worktreePath, staging);
+            var final = Path.Combine(st.OutputDir, slot);
+            // 两步替换（删旧槽目录 + staging 改名）非单步原子：窗口内槽短暂缺失，由下轮重提自愈
+            if (Directory.Exists(final)) Directory.Delete(final, true);
+            Directory.Move(staging, final);
             VersionSlot.SaveManifest(st.OutputDir, slot,
-                new SlotManifest(gitRef, commit, null, DateTimeOffset.UtcNow, SlotStatus.Failed, $"dotnet build exit {exit}"));
-            return new ExtractionResult(false, false, slot, $"Extraction failed: dotnet build exit {exit}. Slot '{slot}' keeps previous artifacts.");
+                new SlotManifest(gitRef, sha, ReadBbVersion(worktreePath), DateTimeOffset.UtcNow, SlotStatus.Ready));
+            _logger.LogInformation("Slot {Slot} extracted at commit {Commit}.", slot, sha);
+            return new ExtractionResult(true, false, slot, $"Slot '{slot}' extracted (commit {sha}).");
         }
-        _extract(st.LocalPath, staging);
-        var final = Path.Combine(st.OutputDir, slot);
-        // 两步替换（删旧槽目录 + staging 改名）非单步原子：窗口内槽短暂缺失，由下轮重提自愈
-        if (Directory.Exists(final)) Directory.Delete(final, true);
-        Directory.Move(staging, final);
-        VersionSlot.SaveManifest(st.OutputDir, slot,
-            new SlotManifest(gitRef, commit, ReadBbVersion(st.LocalPath), DateTimeOffset.UtcNow, SlotStatus.Ready));
-        _logger.LogInformation("Slot {Slot} extracted at commit {Commit}.", slot, commit);
-        return new ExtractionResult(true, false, slot, $"Slot '{slot}' extracted (commit {commit}).");
+        finally
+        {
+            // spec §4.1：成功失败都删；删除失败仅记 Warning 不判提取失败（产物已落槽，残留目录由下次同名创建前清理兜底）
+            TryRemoveWorktree(st.LocalPath, slot);
+        }
+    }
+
+    /// <summary>fetch/clone 全局锁内执行（LibGit2Sharp Repository 非线程安全，spec §4.3）。
+    /// 流水线在线程池线程上同步跑，同步 Wait 即可；锁序恒为 slotLock→capacity→fetchLock，无环不死锁。</summary>
+    private void InFetchLock(Action action)
+    {
+        _fetchLock.Wait();
+        try
+        {
+            action();
+        }
+        finally
+        {
+            _fetchLock.Release();
+        }
+    }
+
+    /// <summary>注销并删除 wt-{slot} worktree（与 CreateWorktree 同名约定拼接）；
+    /// 失败仅记 Warning（spec §4.1：绝不因删除失败判提取失败）。</summary>
+    private void TryRemoveWorktree(string workDir, string slot)
+    {
+        try
+        {
+            _git.RemoveWorktree(workDir, $"wt-{slot}");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to remove worktree for slot {Slot}; stale directory will be cleaned before next create.", slot);
+        }
     }
 
     /// <summary>【fire-and-forget】后台启动提取，立即返回提示串。对外 MCP/REST 一律经此进入，绝不 await RunAsync 挂住调用方。</summary>
     public string StartExtraction(string slot, bool force, string extraNote = "")
     {
-        // Imp-2d（spec §6.2）：占用时新请求同步返回「提取已在进行中」，不再谎报 started（三渠道此前都拿启动文案）
-        if (_lock.CurrentCount == 0)
+        // Imp-2d（spec §6.2）：该槽占用时新请求同步返回「提取已在进行中」，不再谎报 started（三渠道此前都拿启动文案）
+        // T2 并行改造：原全局 CurrentCount 检查改为查该槽的信号量（spec §4.3；文案 HEAD 已带槽名，不动）
+        if (_slotLocks.TryGetValue(slot, out var slotLock) && slotLock.CurrentCount == 0)
             return $"Extraction already in progress for slot '{slot}'. Poll GetAvailableVersions for progress.";
         // T4 修复R2：fire-and-forget 不得吞故障——Clone/Fetch 网络失败、extract 抛出、目录替换/manifest IO 失败等
         // 若不捕获将成为 unobserved task exception（零日志零痕迹，首次 Clone 失败时槽连 manifest 都没有，列表不可见；

@@ -198,7 +198,7 @@ Set `GitSync.PinRef` in `data/config.json` (or edit it on the admin **Config** p
 | `PinVersion` | *(state-changing)* Set `PinRef` and trigger a background extraction; returns immediately |
 | `ExtractVersion` | *(state-changing)* Extract any ref into its own slot **without** changing `PinRef` |
 
-`PinVersion` / `ExtractVersion` are fire-and-forget: they reply immediately with "Extraction started … Poll GetAvailableVersions for progress"; poll `GetAvailableVersions` until the slot status is `ready`. Extractions are serialized by a single lock — a request arriving while one is running returns "Extraction already in progress."
+`PinVersion` / `ExtractVersion` are fire-and-forget: they reply immediately with "Extraction started … Poll GetAvailableVersions for progress"; poll `GetAvailableVersions` until the slot status is `ready`. Extractions run **in parallel across slots**: each slot builds in its own throw-away git worktree (checked out at the slot's resolved commit, deleted right after the run — success or failure alike), while the same slot stays mutually exclusive — a request for a slot that is already extracting returns "Extraction already in progress for slot '{slot}'." Two valves cap the parallelism: all clone/fetch operations are serialized by a global lock (LibGit2Sharp is not thread-safe), and at most 2 builds run at the same time — further requests queue and then proceed, they are never rejected.
 
 ### New REST endpoints
 

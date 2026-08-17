@@ -31,7 +31,8 @@ public interface IGitClient
     /// <summary>并行提取：于 commitSha（TipOf 解析产物，勿裸传槽短名）创建 worktree 至 path（detached 检出于该 commit；路径残留先健壮清除）。</summary>
     void CreateWorktree(string workDir, string name, string path, string commitSha);
 
-    /// <summary>并行提取：注销 name 的 worktree 注册并健壮删除其目录（Windows 重试链 ≤3 次 ×500ms，全平台清只读属性）。</summary>
+    /// <summary>并行提取：注销 name 的 worktree 注册并健壮删除其目录（Windows 重试链 ≤3 次 ×500ms，全平台清只读属性）；
+    /// name 未注册时为安全 no-op（残留目录由下次 CreateWorktree 同名重建前清理兜底）。</summary>
     void RemoveWorktree(string workDir, string name);
 }
 
