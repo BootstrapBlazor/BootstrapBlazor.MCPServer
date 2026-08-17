@@ -263,6 +263,8 @@ public class QueryEnhancementPipelineTests
         public void Checkout(string workDir, string refName, bool force) { }
         public string HeadCommit(string workDir) => "0000000";
         public string? TipOf(string workDir, string refName) => null;
+        public void CreateWorktree(string workDir, string name, string path, string commitSha) { } // 接口演进机械补齐（T1）
+        public void RemoveWorktree(string workDir, string name) { }
     }
 
     private sealed class NoopRunner : IProcessRunner

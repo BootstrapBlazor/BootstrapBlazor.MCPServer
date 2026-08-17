@@ -4,6 +4,37 @@ using LibGit2Sharp;
 
 public class GitClientTests
 {
+    /// <summary>构造本地源仓库：两 commit + tag v9.9.9。非 bare——0.31 在 bare 上 Commit 抛 BareRepositoryException（T1 既有实证）。</summary>
+    private static string MakeSourceRepo(string root)
+    {
+        var src = Path.Combine(root, "src");
+        var sig = new Signature("t", "t", DateTimeOffset.Now);
+        Repository.Init(src);
+        File.WriteAllText(Path.Combine(src, "a.txt"), "hello");
+        using (var repo = new Repository(src))
+        {
+            Commands.Stage(repo, "a.txt");
+            repo.Commit("init", sig, sig);
+            File.AppendAllText(Path.Combine(src, "a.txt"), " world");
+            Commands.Stage(repo, "a.txt");
+            repo.Commit("second", sig, sig);
+            repo.ApplyTag("v9.9.9");
+        }
+        return src;
+    }
+
+    /// <summary>测试自有脚手架：git 将 loose object 写为只读文件，须先去掉只读属性才能删除目录（best-effort，断言不受影响）。</summary>
+    private static void CleanupTree(string root)
+    {
+        try
+        {
+            foreach (var f in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
+                File.SetAttributes(f, FileAttributes.Normal);
+            Directory.Delete(root, true);
+        }
+        catch { /* best-effort */ }
+    }
+
     [Fact]
     public void Clone_RefExists_Checkout_WorksOffline()
     {
@@ -51,14 +82,7 @@ public class GitClientTests
         }
         finally
         {
-            // 测试自有脚手架：git 将 loose object 写为只读文件，须先去掉只读属性才能删除目录（best-effort，断言不受影响）
-            try
-            {
-                foreach (var f in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
-                    File.SetAttributes(f, FileAttributes.Normal);
-                Directory.Delete(root, true);
-            }
-            catch { /* best-effort */ }
+            CleanupTree(root);
         }
     }
 
@@ -112,14 +136,64 @@ public class GitClientTests
         }
         finally
         {
-            // 测试自有脚手架：git 将 loose object 写为只读文件，须先去掉只读属性才能删除目录（best-effort，断言不受影响）
-            try
-            {
-                foreach (var f in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
-                    File.SetAttributes(f, FileAttributes.Normal);
-                Directory.Delete(root, true);
-            }
-            catch { /* best-effort */ }
+            CleanupTree(root);
+        }
+    }
+
+    [Fact] // 并行提取 T1：离线 worktree 创建/移除——检出于 TipOf 解析的 SHA（detached）、注册在册、移除后目录与注册双净
+    public void Worktree_CreateAtSha_And_Remove_CleansRegistration()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "git-t-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var src = MakeSourceRepo(root);
+            var work = Path.Combine(root, "work");
+            var git = new GitClient();
+            git.Clone(src, work);
+            var sha = git.TipOf(work, "v9.9.9");   // 与 Task 2 同源：committish 必须是 TipOf 解析 SHA，不得裸传槽短名
+            var wtPath = Path.Combine(root, "wt-demo");
+            git.CreateWorktree(work, "wt-demo", wtPath, sha);
+            Assert.True(Directory.Exists(wtPath));
+            // Repository 持有 .git 句柄（Windows 下会挡住后续删除），断言完即确定性释放
+            using (var w = new Repository(work))
+                Assert.NotNull(w.Worktrees["wt-demo"]);                    // 注册在册
+            using (var wt = new Repository(wtPath))
+                Assert.Equal(sha, wt.Head.Tip.Sha[..7]);                   // 检出于指定 SHA（detached）
+            git.RemoveWorktree(work, "wt-demo");
+            Assert.False(Directory.Exists(wtPath));                        // 目录删净
+            using (var w = new Repository(work))
+                Assert.Null(w.Worktrees["wt-demo"]);                       // 注册注销（.git/worktrees 无残留）
+        }
+        finally
+        {
+            CleanupTree(root);
+        }
+    }
+
+    [Fact] // 并行提取 T1：路径残留（含只读文件——模拟上次删除失败的半成品）先健壮清除再重建
+    public void CreateWorktree_OverwritesStaleDirectory()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "git-t-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var src = MakeSourceRepo(root);
+            var work = Path.Combine(root, "work");
+            var git = new GitClient();
+            git.Clone(src, work);
+            var sha = git.TipOf(work, "v9.9.9");
+            var wtPath = Path.Combine(root, "wt-demo");
+            Directory.CreateDirectory(wtPath);
+            var stale = Path.Combine(wtPath, "stale.txt");
+            File.WriteAllText(stale, "leftover");
+            File.SetAttributes(stale, FileAttributes.ReadOnly);  // git 只读残留同款形态：普通删除即抛 UnauthorizedAccess
+            git.CreateWorktree(work, "wt-demo", wtPath, sha);    // 不抛、重建成功
+            Assert.False(File.Exists(stale));                    // 残留清干净——否则「先清后建」沦为空谈
+            using (var wt = new Repository(wtPath))
+                Assert.Equal(sha, wt.Head.Tip.Sha[..7]);
+        }
+        finally
+        {
+            CleanupTree(root);
         }
     }
 }

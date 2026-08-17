@@ -27,6 +27,12 @@ public interface IGitClient
 
     /// <summary>分支（origin 优先，回退本地）或 tag 指向 commit 的短 SHA（7 位）；皆不存在返回 null。跳过判定用（T4 注记①/修复R1）。</summary>
     string? TipOf(string workDir, string refName);
+
+    /// <summary>并行提取：于 commitSha（TipOf 解析产物，勿裸传槽短名）创建 worktree 至 path（detached 检出于该 commit；路径残留先健壮清除）。</summary>
+    void CreateWorktree(string workDir, string name, string path, string commitSha);
+
+    /// <summary>并行提取：注销 name 的 worktree 注册并健壮删除其目录（Windows 重试链 ≤3 次 ×500ms，全平台清只读属性）。</summary>
+    void RemoveWorktree(string workDir, string name);
 }
 
 public sealed class GitClient : IGitClient
@@ -88,5 +94,72 @@ public sealed class GitClient : IGitClient
                   ?? tag?.PeeledTarget.Sha
                   ?? tag?.Target.Sha;
         return sha?[..7];
+    }
+
+    public void CreateWorktree(string workDir, string name, string path, string commitSha)
+    {
+        // spec §4.1：路径残留（上次删除失败的半成品）先健壮清除再重建
+        RobustDelete(path);
+        // 0.31 实测：libgit2 不创建中间目录，父目录缺失直接抛 "failed to make directory"——Worktrees/{slot} 首建须自备
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var repo = new Repository(workDir);
+        // spec §4.2 实证形态：Add(committishOrBranchSpec, name, path, isLocked)——无 WorktreeAddOptions 类；
+        // committish 收 TipOf 的（7 位短）SHA，libgit2 可直接解析并 detached 检出于该 commit（spec §4.3：勿传裸槽短名）
+        repo.Worktrees.Add(commitSha, name, path, isLocked: false);
+    }
+
+    public void RemoveWorktree(string workDir, string name)
+    {
+        using var repo = new Repository(workDir);
+        var wt = repo.Worktrees[name];
+        if (wt == null)
+        {
+            // brief 笔误修正：0.31 的 Worktree 无 Path 属性，路径无从反查——注册不在即无目录可删；
+            // 残留目录由下次 CreateWorktree 同名重建前清理兜底（spec §4.1）
+            return;
+        }
+        // wtRepo 须先 Dispose 释放 .git 句柄，否则 Windows 下后续目录删除可能失败
+        string wtPath;
+        using (var wtRepo = wt.WorktreeRepository)
+        {
+            wtPath = wtRepo.Info.WorkingDirectory!;
+        }
+        // spec §4.2：0.31 无 Worktrees.Remove——移除 = Prune(worktree, ifLocked) 注销 .git/worktrees/{name}（实测连带删工作目录）
+        repo.Worktrees.Prune(wt, ifLocked: false);
+        // 兜底：Prune 未删净（Windows 句柄残留等）时健壮删除；重试穷尽的最终失败上抛，由调用方（ExtractionService）catch 记 Warning
+        RobustDelete(wtPath);
+    }
+
+    /// <summary>
+    /// 健壮删除目录（spec §4.4 全平台纪律，禁 P/Invoke 与 Windows 特有 API）：
+    /// 只读属性清理统一用可移植 BCL File.SetAttributes（.NET 在 Unix 映射权限位、Windows 映射属性位）；
+    /// 删除重试链（≤3 次 ×500ms——MSBuild 节点进程短暂攥 obj 句柄仅 Windows 存在，POSIX 可删打开中的文件）
+    /// 仅 OperatingSystem.IsWindows() 启用，非 Windows 直接常规删除；重试穷尽后异常上抛。
+    /// </summary>
+    private static void RobustDelete(string path)
+    {
+        if (!Directory.Exists(path))
+        {
+            return;
+        }
+        foreach (var f in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
+            File.SetAttributes(f, FileAttributes.Normal);
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.Delete(path, true);
+            return;
+        }
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(path, true);
+                return;
+            }
+            catch (IOException) when (attempt < 3)
+            {
+                Thread.Sleep(500);
+            }
+        }
     }
 }

@@ -340,6 +340,9 @@ public class ExtractionServiceTests
         public void Checkout(string workDir, string refName, bool force) { Calls.Add("Checkout"); }
         public string HeadCommit(string workDir) { Calls.Add("HeadCommit"); return HeadCommitResult; }
         public string? TipOf(string workDir, string refName) { Calls.Add("TipOf"); return TipOfResult; }
+        // 接口演进机械补齐（T1）：沿用本类「记录全部调用名」契约；参数捕获/可注入行为留给流水线 worktree 化任务（spec §4.5）
+        public void CreateWorktree(string workDir, string name, string path, string commitSha) { Calls.Add("CreateWorktree"); }
+        public void RemoveWorktree(string workDir, string name) { Calls.Add("RemoveWorktree"); }
     }
 
     private sealed class FakeRunner : IProcessRunner
