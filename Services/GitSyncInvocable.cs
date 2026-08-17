@@ -12,19 +12,33 @@ public class GitSyncInvocable : IInvocable
     private readonly ILogger<GitSyncInvocable> _logger;
     private readonly DocsExtractorService _extractorService;
     private readonly AppSettingsManager _settingsManager;
+    private readonly ExtractionService _extractionService;
 
     public GitSyncInvocable(
         ILogger<GitSyncInvocable> logger,
         DocsExtractorService extractorService,
-        AppSettingsManager settingsManager)
+        AppSettingsManager settingsManager,
+        ExtractionService extractionService)
     {
         _logger = logger;
         _extractorService = extractorService;
         _settingsManager = settingsManager;
+        _extractionService = extractionService;
     }
 
     public Task Invoke()
     {
+        // T4 分派：PinRef 非空 → 版本槽提取流水线（fire-and-forget），夜间 cron 不再走全量遗产路径
+        var pinRef = _settingsManager.LoadSettings().PinRef;
+        if (!string.IsNullOrWhiteSpace(pinRef))
+        {
+            var slot = VersionSlot.SlotName(pinRef);
+            _logger.LogInformation("PinRef '{PinRef}' configured; dispatching to slot extraction pipeline (slot '{Slot}').", pinRef, slot);
+            _extractionService.StartExtraction(slot, force: false);
+            return Task.CompletedTask;
+        }
+
+        // ↓↓↓ 遗产分支：与上游原实现逐字等价（spec §6.2 零回归承诺），勿改动任何语句 ↓↓↓
         _logger.LogInformation("Starting Git Sync & Extraction Job...");
 
         try

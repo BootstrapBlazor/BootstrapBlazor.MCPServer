@@ -8,6 +8,16 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- 测试项目目录嵌套在本项目目录内，须从默认 Compile glob 中排除 -->
+    <Compile Remove="BootstrapBlazor.McpServer.Test/**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 供测试项目访问 internal 成员（如 AppSettingsManager.ParseJson） -->
+    <InternalsVisibleTo Include="BootstrapBlazor.McpServer.Test" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="BootstrapBlazor" Version="10.3.2" />
     <PackageReference Include="Coravel" Version="6.0.2" />
     <PackageReference Include="LibGit2Sharp" Version="0.31.0" />
@@ -16,6 +26,7 @@
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.3.0" />
     <PackageReference Include="ModelContextProtocol" Version="0.9.0-preview.2" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="0.9.0-preview.2" />
+    <PackageReference Include="System.Reflection.MetadataLoadContext" Version="10.0.11" />
   </ItemGroup>
 
 </Project>

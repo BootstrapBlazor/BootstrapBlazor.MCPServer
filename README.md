@@ -150,6 +150,7 @@ In Cursor settings, add an MCP server pointing to `http://localhost:5251/mcp`.
 | `GetComponentList` | Returns a list of all available BootstrapBlazor components |
 | `SearchComponentKeyword` | Searches for components matching a keyword |
 | `GetComponentDocs` | Returns the raw API table + code samples for a component |
+| ↳ `section` arg | Optional for `GetComponentDocs`: `api` or `samples` (case-insensitive) to return only that part; omit for the full document |
 | `AskComponentExpert` | Answers a natural-language question about a component (uses AI if enabled) |
 
 ---
@@ -164,6 +165,61 @@ For non-MCP integrations (e.g., Dify, FastGPT):
 | `GET` | `/api/components/search?keyword={kw}` | Search components by keyword |
 | `GET` | `/api/components/{name}/docs` | Get raw docs for a component |
 | `GET` | `/api/components/{name}/ask?q={question}` | Ask an AI-powered question |
+
+---
+
+## 📌 Version Pinning
+
+Pin the documentation to the BootstrapBlazor version your project actually references. Extracted docs live in per-ref **version slots** (`OutputDir/{slot}/`, e.g. `v10.8.1/`, `main/`, each with a `manifest.json`), so multiple versions co-exist and can be queried side by side.
+
+### Enable via `PinRef`
+
+Set `GitSync.PinRef` in `data/config.json` (or edit it on the admin **Config** page at runtime):
+
+```json
+{
+  "GitSync": {
+    "RepositoryUrl": "https://gitee.com/LongbowEnterprise/BootstrapBlazor.git",
+    "CronSchedule": "0 3 * * *",
+    "LocalPath": "/app/data/BootstrapBlazorRepo",
+    "OutputDir": "/app/data/OutputRAG",
+    "PinRef": "v10.8.1"
+  }
+}
+```
+
+`PinRef` accepts a tag (`v10.8.1`) or a branch (`main`). When non-empty, the nightly sync and **ForceSync** extract into the pinned slot (instead of pulling the default branch into the output root), and the pinned slot becomes the **default** documentation source for all queries. Switching the pin never moves or deletes other slots.
+
+### New MCP tools
+
+| Tool | Description |
+|------|-------------|
+| `GetAvailableVersions` | List extracted version slots (slot name, BB version, commit, status, pinned flag) |
+| `PinVersion` | *(state-changing)* Set `PinRef` and trigger a background extraction; returns immediately |
+| `ExtractVersion` | *(state-changing)* Extract any ref into its own slot **without** changing `PinRef` |
+
+`PinVersion` / `ExtractVersion` are fire-and-forget: they reply immediately with "Extraction started … Poll GetAvailableVersions for progress"; poll `GetAvailableVersions` until the slot status is `ready`. Extractions run **in parallel across slots**: each slot builds in its own throw-away git worktree (checked out at the slot's resolved commit, deleted right after the run — success or failure alike), while the same slot stays mutually exclusive — a request for a slot that is already extracting returns "Extraction already in progress for slot '{slot}'." Two valves cap the parallelism: all clone/fetch operations are serialized by a global lock (LibGit2Sharp is not thread-safe), and at most 2 builds run at the same time — further requests queue and then proceed, they are never rejected.
+
+### New REST endpoints
+
+| Method | Endpoint | Auth | Description |
+|--------|----------|------|-------------|
+| `GET` | `/api/versions` | public | Same data as `GetAvailableVersions` |
+| `POST` | `/api/versions/pin?ref={ref}` | login | Same as `PinVersion` |
+| `POST` | `/api/versions/extract?ref={ref}&force={bool}` | login | Same as `ExtractVersion`; `ref` may be omitted to re-extract the pinned version |
+
+### Optional `version` parameter on existing tools
+
+The four existing tools (`GetComponentList`, `SearchComponentKeyword`, `GetComponentDocs`, `AskComponentExpert`) accept an optional `version` argument:
+
+- **Omitted** → the pinned slot (falls back to the output root while the pinned slot has not been extracted yet).
+- **Provided** → resolved to that slot. Version strings are normalized — case-insensitive, optional `v` prefix, 4-part versions truncated to 3 parts — so `10.8.1`, `10.8.1.0` and `v10.8.1` all resolve to the same slot. An unknown version returns a hint listing the available slots (with a `ExtractVersion` suggestion) instead of an error.
+
+> **Tip for MCP clients:** pass the BootstrapBlazor version your project actually references (detect it from the `PackageReference` in your `.csproj`, or the file version of `BootstrapBlazor.dll` in your `bin` output). This keeps answers aligned with your code; the pinned default is only a fallback for when the version is unknown.
+
+### Legacy mode (zero migration)
+
+Leave `PinRef` empty/absent and the server behaves exactly as before: clone-or-pull of the default branch, extraction into the output root, nightly cron unchanged. In legacy mode the `version` parameter is ignored and query replies carry a "(legacy mode: no PinRef configured)" note. Existing deployments need no config change.
 
 ---
 
