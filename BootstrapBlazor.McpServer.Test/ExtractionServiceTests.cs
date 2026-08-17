@@ -5,6 +5,7 @@ using BootstrapBlazor.McpServer.Services;
 using LibGit2Sharp;
 using Microsoft.Extensions.Logging.Abstractions;
 
+[Collection("AppSettingsFile")] // 与 VersionsApiTests 共享 data/config.json 落盘路径，串行避免并行写互踩
 public class ExtractionServiceTests
 {
     private static (ExtractionService svc, FakeGit git, FakeRunner runner) Make(AppSettingsModel settings)
